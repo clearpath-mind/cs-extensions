@@ -121,18 +121,20 @@ class FreeSidePlusProvider : MainAPI() {
 
     // Full fields (with content HTML) — only for single-post load()/loadLinks().
     private val postFields = "_fields=id,link,date,title,content,categories,featured_media"
-    // List fields (no content): the full post HTML is ~50x the payload
-    // (122KB/12.8s vs 2.4KB/3.2s for 12 posts) and cards never use it.
+    // List fields (no content): the full post HTML is ~45x the payload
+    // (122KB vs 2.6KB for 12 posts) and cards never use it.
     private val listFields = "_fields=id,link,date,title,categories,featured_media"
     private val yearRegex = Regex("""\b(19|20)\d{2}\b""")
     private val durationRegex = Regex("""\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b""")
     private val qualitySuffixRegex = Regex("""\s*\(?\d{3,4}p\)?\s*$""", RegexOption.IGNORE_CASE)
+    private val brokenSchemeRegex = Regex("""^(https?://)\s+""")
+    private val pageRegex = Regex("[?&]page=(\\d+)")
 
     private fun unescape(s: String): String = Parser.unescapeEntities(s, false).trim()
 
     // Media IDs repeat across rows and paginations — cache hits skip the
-    // /media round-trip entirely (server takes ~2-8s per call). The key carries
-    // orientation too: the same post appears in horizontal rows (Latest) and in
+    // /media round-trip entirely. The key carries orientation too: the same
+    // post appears in horizontal rows (Latest) and in
     // the vertical Side+ Saturdays row, which need different crops.
     private val posterCache = ConcurrentHashMap<String, String>()
 
@@ -188,7 +190,7 @@ class FreeSidePlusProvider : MainAPI() {
     /** Some server rows ship broken ("https:// bysevepoin.com/…"); drop the gap. */
     private fun normalizeEmbed(url: String?): String? =
         url?.trim()
-            ?.replace(Regex("""^(https?://)\s+""")) { it.groupValues[1] }
+            ?.replace(brokenSchemeRegex) { it.groupValues[1] }
             ?.takeIf { it.startsWith("http") }
 
     /** "Mirror" rows that are not videos: Side+ landing pages and raw image assets. */
@@ -251,6 +253,8 @@ class FreeSidePlusProvider : MainAPI() {
 
     private var categoryNames: Map<Int, String>? = null
     private val categoryNamesLock = Mutex()
+    private var categoryNamesFailedAt = 0L
+    private val categoryNamesRetryMs = 60_000L
 
     private suspend fun getCategoryNames(): Map<Int, String> {
         categoryNames?.let { return it }
@@ -258,6 +262,10 @@ class FreeSidePlusProvider : MainAPI() {
         // fire its own categories request before the first one lands.
         return categoryNamesLock.withLock {
             categoryNames?.let { return@withLock it }
+            // A failing endpoint is retried once a minute, not once per row.
+            if (System.currentTimeMillis() - categoryNamesFailedAt < categoryNamesRetryMs) {
+                return@withLock emptyMap()
+            }
             val map = runCatching {
                 parseJson<List<WpCategory>>(
                     app.get(
@@ -269,8 +277,9 @@ class FreeSidePlusProvider : MainAPI() {
                     cat.id to Parser.unescapeEntities(n, false)
                 }.toMap()
             }.getOrNull()
-            // Do not cache a failed first call for the rest of the session.
+            // Do not cache a failed call for the rest of the session.
             if (!map.isNullOrEmpty()) categoryNames = map
+            else categoryNamesFailedAt = System.currentTimeMillis()
             map.orEmpty()
         }
     }
@@ -364,7 +373,7 @@ class FreeSidePlusProvider : MainAPI() {
         val totalPages = (0 until res.headers.size)
             .firstOrNull { res.headers.name(it).equals("X-WP-TotalPages", ignoreCase = true) }
             ?.let { res.headers.value(it).toIntOrNull() }
-        val page = Regex("[?&]page=(\\d+)").find(url)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
+        val page = pageRegex.find(url)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
         return posts to (totalPages == null || page < totalPages)
     }
 
@@ -481,7 +490,7 @@ class FreeSidePlusProvider : MainAPI() {
         val year = yearRegex.find(post.date.orEmpty())?.value?.toIntOrNull()
             ?: yearRegex.find(rawTitle)?.value?.toIntOrNull()
         // Poster, categories, and recommendations are independent — fetch them
-        // concurrently instead of sequentially (server takes seconds per call).
+        // concurrently instead of sequentially.
         // Portrait art: detail posters and same-category recommendations stay vertical.
         val vertical = post.categories?.any { it in verticalCategories } == true
         val (poster, names, recommendations) = coroutineScope {
@@ -519,6 +528,22 @@ class FreeSidePlusProvider : MainAPI() {
         }
     }
 
+    /** Runs every embed through the extractor registry; true when one resolves. */
+    private suspend fun emitEmbeds(
+        embeds: Collection<String>,
+        referer: String,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit,
+    ): Boolean {
+        var found = false
+        for (embed in embeds) {
+            runCatching {
+                loadExtractor(embed, referer, subtitleCallback) { found = true; callback(it) }
+            }
+        }
+        return found
+    }
+
     override suspend fun loadLinks(
         data: String,
         isCasting: Boolean,
@@ -532,13 +557,7 @@ class FreeSidePlusProvider : MainAPI() {
             }.distinct()
             if (embeds.isNotEmpty()) {
                 val referer = normalizeEmbed(episode.url) ?: mainUrl
-                var found = false
-                for (embed in embeds) {
-                    runCatching {
-                        loadExtractor(embed, referer, subtitleCallback) { found = true; callback(it) }
-                    }
-                }
-                return found
+                return emitEmbeds(embeds, referer, subtitleCallback, callback)
             }
         }
         // Fallback for when the theme route is unavailable.
@@ -554,12 +573,6 @@ class FreeSidePlusProvider : MainAPI() {
         }
         if (embeds.isEmpty()) return false
         val referer = post.link?.takeIf { it.startsWith("http") } ?: mainUrl
-        var found = false
-        for (embed in embeds) {
-            runCatching {
-                loadExtractor(embed, referer, subtitleCallback) { found = true; callback(it) }
-            }
-        }
-        return found
+        return emitEmbeds(embeds, referer, subtitleCallback, callback)
     }
 }
