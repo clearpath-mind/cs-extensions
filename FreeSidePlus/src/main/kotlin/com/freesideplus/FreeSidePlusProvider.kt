@@ -20,6 +20,8 @@ import com.lagradost.cloudstream3.utils.ExtractorLink
 import com.lagradost.cloudstream3.utils.loadExtractor
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.jsoup.Jsoup
 import org.jsoup.parser.Parser
 import java.net.URLEncoder
@@ -101,6 +103,11 @@ class FreeSidePlusProvider : MainAPI() {
     override val supportedTypes = setOf(TvType.Movie)
     override val getMainPageTimeoutMs = 60_000L
 
+    // The JSON API usually answers in well under a second, but the theme has
+    // been slow in the past; cap every request so one stuck call cannot pin a
+    // load or search indefinitely.
+    private val apiTimeoutMs = 30_000L
+
     // Editorial order: Latest, then the main shows.
     override val mainPage = mainPageOf(
         "0" to "Latest Episodes",
@@ -150,16 +157,31 @@ class FreeSidePlusProvider : MainAPI() {
     private val episodeCache = ConcurrentHashMap<Int, CachedEpisode>()
     private val episodeTtlMs = 10 * 60 * 1000L
 
+    // TTL checks only skip stale reads; without a cap the maps keep every key
+    // for the whole session. Trim on write once a map grows past its budget.
+    private val posterCacheMax = 600
+    private val episodeCacheMax = 200
+    private val rowCacheMax = 100
+
+    private fun <K, V> trimCache(map: ConcurrentHashMap<K, V>, max: Int, isExpired: (V) -> Boolean) {
+        if (map.size <= max) return
+        map.entries.removeAll { isExpired(it.value) }
+        if (map.size > max) map.clear()
+    }
+
     /** Everything load()/loadLinks() need, straight from the theme's episode route. */
     private suspend fun fetchEpisode(id: Int): FspEpisode? {
         if (id <= 0) return null
-        episodeCache[id]?.takeIf { System.currentTimeMillis() - it.timestamp < episodeTtlMs }
+        val now = System.currentTimeMillis()
+        episodeCache[id]?.takeIf { now - it.timestamp < episodeTtlMs }
             ?.let { return it.episode }
         val episode = runCatching {
-            parseJson<FspEpisode>(app.get("$mainUrl/wp-json/fsp/v1/episode/$id").text)
-                .takeIf { it.title?.isNotBlank() == true }
+            parseJson<FspEpisode>(
+                app.get("$mainUrl/wp-json/fsp/v1/episode/$id", timeout = apiTimeoutMs).text
+            ).takeIf { it.title?.isNotBlank() == true }
         }.getOrNull() ?: return null
-        episodeCache[id] = CachedEpisode(System.currentTimeMillis(), episode)
+        episodeCache[id] = CachedEpisode(now, episode)
+        trimCache(episodeCache, episodeCacheMax) { now - it.timestamp > episodeTtlMs }
         return episode
     }
 
@@ -228,19 +250,29 @@ class FreeSidePlusProvider : MainAPI() {
     }
 
     private var categoryNames: Map<Int, String>? = null
+    private val categoryNamesLock = Mutex()
 
     private suspend fun getCategoryNames(): Map<Int, String> {
         categoryNames?.let { return it }
-        val map = runCatching {
-            parseJson<List<WpCategory>>(
-                app.get("$apiBase/categories?per_page=100&_fields=id,name").text
-            ).mapNotNull { cat ->
-                val n = cat.name?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                cat.id to Parser.unescapeEntities(n, false)
-            }.toMap()
-        }.getOrNull().orEmpty()
-        categoryNames = map
-        return map
+        // Home rows load concurrently; without the lock each cold row would
+        // fire its own categories request before the first one lands.
+        return categoryNamesLock.withLock {
+            categoryNames?.let { return@withLock it }
+            val map = runCatching {
+                parseJson<List<WpCategory>>(
+                    app.get(
+                        "$apiBase/categories?per_page=100&_fields=id,name",
+                        timeout = apiTimeoutMs,
+                    ).text
+                ).mapNotNull { cat ->
+                    val n = cat.name?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    cat.id to Parser.unescapeEntities(n, false)
+                }.toMap()
+            }.getOrNull()
+            // Do not cache a failed first call for the rest of the session.
+            if (!map.isNullOrEmpty()) categoryNames = map
+            map.orEmpty()
+        }
     }
 
     /** "2026-09-25T20:37:01" -> "25 Sep 2026". */
@@ -255,6 +287,22 @@ class FreeSidePlusProvider : MainAPI() {
     /** Drops trailing quality tokens sites bake into titles ("… (1080p)"). */
     private fun cleanTitle(raw: String): String =
         unescape(raw).replace(qualitySuffixRegex, "").trim()
+
+    /**
+     * Drops a trailing "| Show" or "[Show]" when it just repeats the series
+     * tag ("Don't Overthink It | Side+ Saturdays", "Episode 45 [Fine Or
+     * Fucked]"). Bare suffixes are kept: "BTS" is part of the real title.
+     */
+    private fun trimSeriesSuffix(title: String?, seriesName: String?): String? {
+        val clean = title?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val name = seriesName?.trim()?.takeIf { it.isNotEmpty() } ?: return clean
+        val escaped = Regex.escape(name)
+        val pattern = Regex(
+            """\s*(?:\|\s*\[?$escaped\]?|\[$escaped])\s*$""",
+            RegexOption.IGNORE_CASE,
+        )
+        return clean.replace(pattern, "").trim().takeIf { it.isNotBlank() } ?: clean
+    }
 
     /**
      * Poster URL for a featured image. Site originals are portrait (1280x1920),
@@ -285,25 +333,33 @@ class FreeSidePlusProvider : MainAPI() {
         val fetched = runCatching {
             val url = "$apiBase/media?include=${missing.joinToString(",")}" +
                 "&per_page=100&_fields=id,source_url,media_details"
-            parseJson<List<WpMedia>>(app.get(url).text).mapNotNull { media ->
+            parseJson<List<WpMedia>>(
+                app.get(url, timeout = apiTimeoutMs).text
+            ).mapNotNull { media ->
                 val thumb = posterUrl(media, vertical) ?: return@mapNotNull null
                 media.id to thumb
             }.toMap()
         }.getOrNull().orEmpty()
         fetched.forEach { (id, url) -> posterCache[posterKey(id, vertical)] = url }
+        if (posterCache.size > posterCacheMax) posterCache.clear()
         return cached + fetched
     }
 
-    private fun toSearchResponse(post: WpPost, posters: Map<Int, String>): SearchResponse? {
+    private fun toSearchResponse(
+        post: WpPost,
+        posters: Map<Int, String>,
+        seriesName: String? = null,
+    ): SearchResponse? {
         if (post.id <= 0) return null
-        val title = post.title?.rendered?.let(::cleanTitle)?.takeIf { it.isNotBlank() } ?: return null
+        val title = trimSeriesSuffix(post.title?.rendered?.let(::cleanTitle), seriesName)
+            ?: return null
         return newMovieSearchResponse(title, LinkData(post.id).toJson(), TvType.Movie) {
             this.posterUrl = posters[post.featuredMedia]
         }
     }
 
     private suspend fun fetchPosts(url: String): Pair<List<WpPost>, Boolean> {
-        val res = app.get(url)
+        val res = app.get(url, timeout = apiTimeoutMs)
         val posts = runCatching { parseJson<List<WpPost>>(res.text) }.getOrNull().orEmpty()
         val totalPages = (0 until res.headers.size)
             .firstOrNull { res.headers.name(it).equals("X-WP-TotalPages", ignoreCase = true) }
@@ -317,8 +373,18 @@ class FreeSidePlusProvider : MainAPI() {
         vertical: Boolean = false,
     ): List<SearchResponse> {
         if (posts.isEmpty()) return emptyList()
-        val posters = fetchPosters(posts.map { it.featuredMedia }, vertical)
-        return posts.mapNotNull { toSearchResponse(it, posters) }
+        // Category names feed the card-title cleanup; they are cached after
+        // the first call, so run them alongside the poster lookup.
+        val (posters, names) = coroutineScope {
+            val postersDeferred = async {
+                fetchPosters(posts.map { it.featuredMedia }, vertical)
+            }
+            val namesDeferred = async { getCategoryNames() }
+            postersDeferred.await() to namesDeferred.await()
+        }
+        return posts.mapNotNull { post ->
+            toSearchResponse(post, posters, post.categories?.firstOrNull()?.let { names[it] })
+        }
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
@@ -339,6 +405,7 @@ class FreeSidePlusProvider : MainAPI() {
         val (posts, hasNext) = fetchPosts(url)
         val items = postsToCards(posts, vertical)
         rowCache[key] = CachedRow(System.currentTimeMillis(), items, hasNext)
+        trimCache(rowCache, rowCacheMax) { System.currentTimeMillis() - it.timestamp > rowTtlMs }
         return newHomePageResponse(
             listOf(HomePageList(request.name, items, isHorizontalImages = !vertical)),
             hasNext,
@@ -356,7 +423,9 @@ class FreeSidePlusProvider : MainAPI() {
     private suspend fun fetchPost(id: Int, fields: String = postFields): WpPost? {
         if (id <= 0) return null
         return runCatching {
-            parseJson<WpPost>(app.get("$apiBase/posts/$id?$fields").text).takeIf { it.id > 0 }
+            parseJson<WpPost>(
+                app.get("$apiBase/posts/$id?$fields", timeout = apiTimeoutMs).text
+            ).takeIf { it.id > 0 }
         }.getOrNull()
     }
 
@@ -370,7 +439,7 @@ class FreeSidePlusProvider : MainAPI() {
     /** Title, plot, runtime, poster and servers in a single request. */
     private suspend fun loadFromEpisode(url: String, id: Int, episode: FspEpisode): LoadResponse {
         val seriesName = episode.series?.name?.let(::cleanTitle)?.takeIf { it.isNotBlank() }
-        val title = episodeTitle(episode) ?: seriesName ?: "Episode"
+        val title = trimSeriesSuffix(episodeTitle(episode), seriesName) ?: seriesName ?: "Episode"
         val vertical = episode.series?.id?.let { it in verticalCategories } == true
         val recommendations = episode.series?.id?.takeIf { it > 0 }?.let { catId ->
             runCatching {
@@ -403,14 +472,14 @@ class FreeSidePlusProvider : MainAPI() {
 
     private suspend fun loadFromPost(url: String, id: Int): LoadResponse {
         val post = fetchPost(id) ?: throw IllegalStateException("Post not found")
-        val title = post.title?.rendered?.let(::cleanTitle)?.takeIf { it.isNotBlank() } ?: "Episode"
+        val rawTitle = post.title?.rendered?.let(::cleanTitle)?.takeIf { it.isNotBlank() } ?: "Episode"
         val frag = post.content?.rendered?.let { Jsoup.parseBodyFragment(it) }
         val plot = plotText(frag?.selectFirst(".fsp-desc")?.text())
         // LoadResponse.duration is in minutes.
         val duration = frag?.select(".fsp-tag, .fsp-item-value")
             ?.firstNotNullOfOrNull { runtimeMinutes(it.text()) }
         val year = yearRegex.find(post.date.orEmpty())?.value?.toIntOrNull()
-            ?: yearRegex.find(title)?.value?.toIntOrNull()
+            ?: yearRegex.find(rawTitle)?.value?.toIntOrNull()
         // Poster, categories, and recommendations are independent — fetch them
         // concurrently instead of sequentially (server takes seconds per call).
         // Portrait art: detail posters and same-category recommendations stay vertical.
@@ -434,6 +503,8 @@ class FreeSidePlusProvider : MainAPI() {
             }
             Triple(posterDeferred.await(), namesDeferred.await(), recsDeferred.await())
         }
+        val seriesName = post.categories?.firstOrNull()?.let { names[it] }
+        val title = trimSeriesSuffix(rawTitle, seriesName) ?: rawTitle
         val tags = buildList {
             post.categories?.mapNotNullTo(this) { names[it] }
             post.date?.let(::formatDate)?.let(::add)
