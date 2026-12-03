@@ -129,6 +129,7 @@ class FreeSidePlusProvider : MainAPI() {
     private val qualitySuffixRegex = Regex("""\s*\(?\d{3,4}p\)?\s*$""", RegexOption.IGNORE_CASE)
     private val brokenSchemeRegex = Regex("""^(https?://)\s+""")
     private val pageRegex = Regex("[?&]page=(\\d+)")
+    private val leadingEpisodeRegex = Regex("""^(?:ep|episode)\.?\s*(\d{1,4})\b""", RegexOption.IGNORE_CASE)
 
     private fun unescape(s: String): String = Parser.unescapeEntities(s, false).trim()
 
@@ -229,12 +230,24 @@ class FreeSidePlusProvider : MainAPI() {
         return label.takeIf { it.isNotBlank() && !it.equals(name, ignoreCase = true) }
     }
 
-    /** "#264 – We End On GTA"; titles already carrying "Episode N" keep their form. */
-    private fun episodeTitle(episode: FspEpisode): String? {
-        val title = episode.title?.let(::cleanTitle)?.takeIf { it.isNotBlank() } ?: return null
-        val num = episode.num?.trim()?.takeIf { it.isNotEmpty() } ?: return title
-        val numbered = Regex("""\b(?:ep|episode)\.?\s*$num\b""", RegexOption.IGNORE_CASE)
-        return if (numbered.containsMatchIn(title)) title else "#$num – $title"
+    /**
+     * "#264 – We End On GTA". Titles that already open with "Episode N" are
+     * renumbered the same way ("Episode 45" -> "#45") so numbering is
+     * consistent; the series suffix is dropped first.
+     */
+    private fun formatEpisodeTitle(raw: String?, num: String?, seriesName: String?): String? {
+        val cleaned = raw?.let(::cleanTitle)?.takeIf { it.isNotBlank() } ?: return null
+        val title = trimSeriesSuffix(cleaned, seriesName) ?: cleaned
+        val leading = leadingEpisodeRegex.find(title)
+        val number = leading?.groupValues?.getOrNull(1)
+            ?: num?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return title
+        val rest = if (leading != null) {
+            title.substring(leading.range.last + 1).trim(' ', '-', '–', '—', ':', '.', ',')
+        } else {
+            title
+        }
+        return if (rest.isBlank()) "#$number" else "#$number – $rest"
     }
 
     /** "00:25:01" / "25:01" -> minutes, rounded up like the site's own runtime. */
@@ -448,7 +461,7 @@ class FreeSidePlusProvider : MainAPI() {
     /** Title, plot, runtime, poster and servers in a single request. */
     private suspend fun loadFromEpisode(url: String, id: Int, episode: FspEpisode): LoadResponse {
         val seriesName = episode.series?.name?.let(::cleanTitle)?.takeIf { it.isNotBlank() }
-        val title = trimSeriesSuffix(episodeTitle(episode), seriesName) ?: seriesName ?: "Episode"
+        val title = formatEpisodeTitle(episode.title, episode.num, seriesName) ?: seriesName ?: "Episode"
         val vertical = episode.series?.id?.let { it in verticalCategories } == true
         val recommendations = episode.series?.id?.takeIf { it > 0 }?.let { catId ->
             runCatching {
@@ -513,7 +526,7 @@ class FreeSidePlusProvider : MainAPI() {
             Triple(posterDeferred.await(), namesDeferred.await(), recsDeferred.await())
         }
         val seriesName = post.categories?.firstOrNull()?.let { names[it] }
-        val title = trimSeriesSuffix(rawTitle, seriesName) ?: rawTitle
+        val title = formatEpisodeTitle(post.title?.rendered, null, seriesName) ?: "Episode"
         val tags = buildList {
             post.categories?.mapNotNullTo(this) { names[it] }
             post.date?.let(::formatDate)?.let(::add)
