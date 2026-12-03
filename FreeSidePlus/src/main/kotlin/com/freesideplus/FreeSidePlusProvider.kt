@@ -387,7 +387,6 @@ class FreeSidePlusProvider : MainAPI() {
             seasonLabel(episode.season, seriesName)
                 ?.takeIf { it != episode.year?.trim() }
                 ?.let(::add)
-            episode.quality?.trim()?.takeIf { it.isNotBlank() }?.let(::add)
             formatApiDate(episode.date)?.let(::add)
         }.distinct().takeIf { it.isNotEmpty() }
         val poster = episode.thumbLg?.takeIf { it.startsWith("http") }
