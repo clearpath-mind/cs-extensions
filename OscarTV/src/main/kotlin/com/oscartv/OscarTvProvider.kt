@@ -392,12 +392,16 @@ class OscarTvProvider : MainAPI() {
         return newTvSeriesLoadResponse(
             title, url, if (anime) TvType.Anime else TvType.TvSeries,
             episodes.map {
-                newEpisode("oscar://ep/${if (it.anime) "anime" else "series"}/${it.id}", fix = false) {
-                    name = "الحلقة ${it.number}"
-                    season = it.season
-                    episode = it.number
-                    posterUrl = img(it.thumbnail)
-                }
+                newEpisode(
+                    "oscar://ep/${if (it.anime) "anime" else "series"}/${it.id}",
+                    initializer = {
+                        name = "الحلقة ${it.number}"
+                        season = it.season
+                        episode = it.number
+                        posterUrl = img(it.thumbnail)
+                    },
+                    fix = false,
+                )
             },
         ) {
             posterUrl = img(data.str("poster", "banner"))
