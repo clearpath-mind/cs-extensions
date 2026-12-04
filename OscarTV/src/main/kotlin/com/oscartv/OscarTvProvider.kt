@@ -81,7 +81,7 @@ class OscarTvProvider : MainAPI() {
     private suspend fun syncServerTime() {
         if (timeSynced) return
         try {
-            val res = app.get("${HOSTS[hostIndex]}/api/ping.php", timeout = 15)
+            val res = app.get("${HOSTS[hostIndex]}/api/ping.php", timeout = 6)
             val date = res.headers["Date"] ?: res.headers["date"]
             if (!date.isNullOrBlank()) {
                 val parsed = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).parse(date)
@@ -106,11 +106,12 @@ class OscarTvProvider : MainAPI() {
 
         for (offset in HOSTS.indices) {
             val index = (hostIndex + offset) % HOSTS.size
-            val host = HOSTS[index]
+            val host = HOSTS[index].trimEnd('/')
+            val relative = path.trimStart('/')
             try {
                 val res = app.get(
-                    "$host$path?$fullQuery",
-                    headers = OscarSign.headers(path, nowSeconds()),
+                    "$host/$relative?$fullQuery",
+                    headers = OscarSign.headers(relative, nowSeconds()),
                     timeout = 25,
                 )
                 if (res.code !in 200..299) continue
