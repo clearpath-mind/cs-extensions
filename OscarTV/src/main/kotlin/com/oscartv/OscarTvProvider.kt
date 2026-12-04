@@ -155,6 +155,28 @@ class OscarTvProvider : MainAPI() {
         return mainUrl.trimEnd('/') + "/" + path.trimStart('/')
     }
 
+    /** Real API URL used as a card's internal `url`; `fixUrl` passes http through. */
+    private fun apiUrl(path: String, id: Int): String = "${mainUrl.trimEnd('/')}$path?id=$id"
+
+    private fun idOf(url: String): String? =
+        Regex("[?&]id=([^&]+)").find(url)?.groupValues?.get(1)
+
+    /** CloudStream `fixUrl` can't mangle a real http(s) URL. */
+    private fun kindOf(url: String): String? {
+        val p = url.substringBefore('?')
+        return when {
+            p.contains("/api/anime/episodes/show.php") -> "anime_ep"
+            p.contains("/api/episodes/show.php") -> "ep"
+            p.contains("/api/movies/show.php") -> "movie"
+            p.contains("/api/anime/show.php") -> "anime"
+            p.contains("/api/series/show.php") -> "serie"
+            p.contains("/api/wrestling/show.php") -> "wrestling"
+            p.contains("/api/channels/show.php") -> "channel"
+            p.contains("/api/matches/show.php") -> "match"
+            else -> null
+        }
+    }
+
     private fun JsonObject.tags(): List<String> {
         val raw = this["genres"] as? JsonArray ?: return emptyList()
         return raw.mapNotNull { element ->
@@ -189,7 +211,7 @@ class OscarTvProvider : MainAPI() {
     private fun channelCard(item: JsonObject): SearchResponse? {
         val id = item.int("id") ?: return null
         val title = item.str("name") ?: return null
-        return newLiveSearchResponse(title, "oscar://channel/$id", TvType.Live, fix = false) {
+        return newLiveSearchResponse(title, apiUrl("/api/channels/show.php", id), TvType.Live, fix = false) {
             posterUrl = img(item.str("logo", "cover"))
         }
     }
@@ -204,7 +226,7 @@ class OscarTvProvider : MainAPI() {
             val poster = img(item.str("league_logo", "poster", "banner", "thumbnail", "image"))
                 ?: item.teamLogo("home_team")
                 ?: item.teamLogo("away_team")
-            return newLiveSearchResponse(title, "oscar://match/$id", TvType.Live, fix = false) {
+            return newLiveSearchResponse(title, apiUrl("/api/matches/show.php", id), TvType.Live, fix = false) {
                 posterUrl = poster
             }
         }
@@ -217,15 +239,15 @@ class OscarTvProvider : MainAPI() {
             val poster = img(item.str("bg_image", "logo_image"))
             return when (itemType) {
                 "series", "tv" -> newTvSeriesSearchResponse(
-                    title, "oscar://serie/$itemId", TvType.TvSeries, fix = false,
+                    title, apiUrl("/api/series/show.php", itemId), TvType.TvSeries, fix = false,
                 ) { posterUrl = poster }
 
                 "anime" -> newTvSeriesSearchResponse(
-                    title, "oscar://anime/$itemId", TvType.Anime, fix = false,
+                    title, apiUrl("/api/anime/show.php", itemId), TvType.Anime, fix = false,
                 ) { posterUrl = poster }
 
                 else -> newMovieSearchResponse(
-                    title, "oscar://movie/$itemId", TvType.Movie, fix = false,
+                    title, apiUrl("/api/movies/show.php", itemId), TvType.Movie, fix = false,
                 ) { posterUrl = poster }
             }
         }
@@ -238,7 +260,7 @@ class OscarTvProvider : MainAPI() {
             val series = item.str("series_title")
             val label = if (series != null) "$series — الحلقة $episode" else "الحلقة $episode"
             return newMovieSearchResponse(
-                label, "oscar://ep/series/$id", TvType.Movie, fix = false,
+                label, apiUrl("/api/episodes/show.php", id), TvType.Movie, fix = false,
             ) {
                 posterUrl = img(item.str("series_poster", "thumbnail"))
                 year = item.str("air_date")?.take(4)?.toIntOrNull()
@@ -250,7 +272,7 @@ class OscarTvProvider : MainAPI() {
         val poster = img(item.str("poster", "cover", "banner", "logo", "thumbnail"))
 
         if (sectionType == "wrestling" || sectionType == "latest_wrestling") {
-            return newMovieSearchResponse(title, "oscar://wrestling/$id", TvType.Movie, fix = false) {
+            return newMovieSearchResponse(title, apiUrl("/api/wrestling/show.php", id), TvType.Movie, fix = false) {
                 posterUrl = poster
             }
         }
@@ -264,15 +286,15 @@ class OscarTvProvider : MainAPI() {
 
         return when {
             isAnime -> newTvSeriesSearchResponse(
-                title, "oscar://anime/$id", TvType.Anime, fix = false,
+                title, apiUrl("/api/anime/show.php", id), TvType.Anime, fix = false,
             ) { posterUrl = poster }
 
             isSeries -> newTvSeriesSearchResponse(
-                title, "oscar://serie/$id", TvType.TvSeries, fix = false,
+                title, apiUrl("/api/series/show.php", id), TvType.TvSeries, fix = false,
             ) { posterUrl = poster }
 
             else -> newMovieSearchResponse(
-                title, "oscar://movie/$id", TvType.Movie, fix = false,
+                title, apiUrl("/api/movies/show.php", id), TvType.Movie, fix = false,
             ) { posterUrl = poster }
         }
     }
@@ -363,14 +385,14 @@ class OscarTvProvider : MainAPI() {
     // ---------------------------------------------------------------------- load
 
     override suspend fun load(url: String): LoadResponse? {
-        val rest = url.removePrefix("oscar://")
-        val kind = rest.substringBefore("/")
-        val id = rest.substringAfter("/", "")
+        val kind = kindOf(url) ?: return null
+        val id = idOf(url) ?: return null
         return when (kind) {
             "movie" -> loadMovie(id, url)
             "serie" -> loadSeries(id, url, anime = false)
             "anime" -> loadSeries(id, url, anime = true)
-            "ep" -> loadEpisode(id, url)
+            "ep" -> loadEpisode(id, anime = false, url = url)
+            "anime_ep" -> loadEpisode(id, anime = true, url = url)
             "channel" -> loadChannel(id, url)
             "match" -> loadMatch(id, url)
             "wrestling" -> loadWrestling(id, url)
@@ -417,7 +439,7 @@ class OscarTvProvider : MainAPI() {
             title, url, if (anime) TvType.Anime else TvType.TvSeries,
             episodes.map {
                 newEpisode(
-                    "oscar://ep/${if (it.anime) "anime" else "series"}/${it.id}",
+                    if (it.anime) apiUrl("/api/anime/episodes/show.php", it.id) else apiUrl("/api/episodes/show.php", it.id),
                     initializer = {
                         name = "الحلقة ${it.number}"
                         season = it.season
@@ -443,11 +465,9 @@ class OscarTvProvider : MainAPI() {
         val anime: Boolean,
     )
 
-    private suspend fun loadEpisode(id: String, url: String): LoadResponse? {
-        val kind = id.substringBefore("/")
-        val episodeId = id.substringAfter("/", "")
-        val path = if (kind == "anime") "api/anime/episodes/show.php" else "api/episodes/show.php"
-        val data = api(path, "id=$episodeId")?.dataObj() ?: return null
+    private suspend fun loadEpisode(id: String, anime: Boolean, url: String): LoadResponse? {
+        val path = if (anime) "api/anime/episodes/show.php" else "api/episodes/show.php"
+        val data = api(path, "id=$id")?.dataObj() ?: return null
         val series = data.str("series_title", "series_title_en") ?: "الحلقة"
         val season = data.int("season_number") ?: 1
         val number = data.int("episode_number") ?: 0
@@ -506,19 +526,14 @@ class OscarTvProvider : MainAPI() {
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
         val links = mutableListOf<RawLink>()
-        val rest = data.removePrefix("oscar://")
-        val kind = rest.substringBefore("/")
-        val id = rest.substringAfter("/", "")
+        val kind = kindOf(data) ?: return false
+        val id = idOf(data) ?: return false
 
         when (kind) {
             "movie" -> collectVod(api("api/movies/show.php", "id=$id")?.dataObj(), links)
             "wrestling" -> collectVod(api("api/wrestling/show.php", "id=$id")?.dataObj(), links)
-            "ep" -> {
-                val subKind = id.substringBefore("/")
-                val episodeId = id.substringAfter("/", "")
-                val path = if (subKind == "anime") "api/anime/episodes/show.php" else "api/episodes/show.php"
-                collectVod(api(path, "id=$episodeId")?.dataObj(), links)
-            }
+            "ep" -> collectVod(api("api/episodes/show.php", "id=$id")?.dataObj(), links)
+            "anime_ep" -> collectVod(api("api/anime/episodes/show.php", "id=$id")?.dataObj(), links)
 
             "channel" -> {
                 val channel = api("api/channels/show.php", "id=$id")?.dataObj() ?: return false
