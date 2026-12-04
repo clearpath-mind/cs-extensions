@@ -24,9 +24,11 @@ with **locally generated** request signatures (no third-party signing service).
   (`9ef3a33307a80297903ef62dfd7b840e8a558405a1acc875c5a24ac664781ae3`).
 * `path` is the URL **path only** — query string is *not* signed.
 * No device attestation, no AndroidKeyStore, no Bearer token is required for
-  browsing or playback. `api/v3/*` is the only attested family and is unnecessary.
-* Playback URLs returned by the API are plain HLS manifests served from a CDN
-  with **no auth and no Referer requirement**.
+  browsing. `api/v3/*` is the only attested family (see §6.11 and §13).
+* Playback URLs returned by the API are HLS manifests served from a CDN
+  with no Referer/cookie requirement **to fetch** — but for a non-attested
+  client the served content is an anti-theft `_notice` placeholder, not the
+  real title (see §13). Real streams come from attested `api/v3/resolve.php`.
 
 A ready-to-paste Kotlin signer is in §11.
 
@@ -319,14 +321,24 @@ for catalogue or stream access.
 `api/ads/events.php`, `api/comments/*`, `api/reactions/*`, `api/moderation/*`,
 `api/requests/*`, `api/*_requests/*`.
 
-### 6.11 v3 (attested — do not use)
+### 6.11 v3 (attested — not usable from a plugin)
 
-`api/v3/home.php`-style variants of the detail endpoints, plus
-`api/v3/resolve.php`, `api/v3/devices/{challenge,register,token}.php`,
-`api/v3/guard/{tamper_check,adblock_check,tdm}.php`.
-These require an ECDSA P-256 key in AndroidKeyStore plus server challenge and
-hardware-backed attestation; impossible from a plugin. Every non-v3 endpoint
-returns the same payload, so v3 adds nothing for a provider.
+`api/v3/*` variants of the detail endpoints (`getMovieDetailV3`,
+`getEpisodeDetailV3`, `getAnimeEpisodeDetailV3`, `getAnimeDetailV3`,
+`getChannelDetailV3`, `getMatchDetailV3`, `getTvMatchDetailV3`,
+`getWrestlingShowDetailV3`, `getPlayerVideosV3`, `getEventVideosV3`, ...),
+plus `POST api/v3/resolve.php` (`V3ResolveRequest{t,cid,k,lid}` →
+`V3ResolveResponse{status,data}` → `V3ResolveData{deep_link,url,quality,type,
+is_hls,server,tdm_guard,tamper_guard}`; live uses `t="match"/"channel"`,
+`k="watch"`),
+`api/v3/devices/{challenge,register,token}.php`, `api/v3/guard/{tamper_check,
+adblock_check,tdm}.php`, `api/v3/guard/tdm` policy, `authTdmEntitlement`,
+and `api/auth/tdm_entitlement.php`.
+These require an ECDSA P-256 key in AndroidKeyStore + server challenge +
+**hardware-backed attestation**; a non-attested call gets `403`. They are how
+the official app obtains **real** streams (vs the §13 `_notice` placeholder
+served on `v3`-less endpoints); a CloudStream provider cannot mint attestation,
+so **for a provider the catalogue from `v2`/non-v3 is all that's usable**.
 
 ---
 
@@ -467,8 +479,10 @@ index.css
 
 Findings:
 
-* No auth, cookie, Referer, or special UA is needed. Verified 200 with
-  `okhttp/4.12.0`, `TDMuaHLS99`, and `Mozilla/5.0` (`cf-cache-status: HIT`).
+* No auth, cookie, Referer, or special UA is needed **to fetch**. Verified 200
+  with `okhttp/4.12.0`, `TDMuaHLS99`, and `Mozilla/5.0` (`cf-cache-status: HIT`).
+  (200 ≠ real content: non-attested clients still receive the `_notice`
+  placeholder; see §13.)
 * The `t/<token>` path segment rotates per API response but the underlying
   file path is stable; either fetch a fresh link or reuse one until it 404s.
 * Backing store is Backblaze B2 behind Cloudflare (`x-bz-file-name:
@@ -601,10 +615,33 @@ with `referer = null` and any UA.
 
 ## 13. Risks / things to re-check
 
-* The CDN master served during testing referenced a `files/_notice/...` object;
-  channel `stream_url`s all pointed at the same VOD master. If live streams stop
-  resolving, re-check `api/channels/show.php` after a server-side deploy — this
-  may be test data on the current backend rather than real live feeds.
+* **Anti-theft `_notice` placeholder + attested `v3`.** The CDN returns a
+  `files/_notice/hls/master.css` placeholder master (single variant pointing
+  back at itself) for **non-attested** clients. Confirmed for every sampled
+  title, `watch_links[]`, channel `stream_url`, and match stream, and for the
+  same movie across plain / `app_version` / `X-Iron-Diag` / anonymous-`Bearer`
+  requests — always the same `Al-Hekaya` notice object. This is NOT "server has
+  no real media"; the official app plays real streams because it is a trusted
+  attested app. Real playable URLs come from **`POST api/v3/resolve.php`**
+  body `{t, cid, k, lid}` → `V3ResolveData{deep_link,url,quality,type,is_hls,
+  server,tdm_guard,tamper_guard}`, and from attested VOD variants
+  (`api/v3/movies|series|anime|episodes|anime-episodes|channels|matches|
+  wrestling/show.php` = `getMovieDetailV3`, `getEpisodeDetailV3`,
+  `getAnimeEpisodeDetailV3`, `getChannelDetailV3`, `getMatchDetailV3`, ...).
+  `v3` requires `api/v3/devices/{challenge,register,token}.php`, ECDSA P-256
+  AndroidKeyStore, hardware attestation, `api/v3/guard/{tamper_check,
+  adblock_check,tdm}.php`, and `api/auth/tdm_entitlement.php`; `v3/resolve`
+  without attestation → `403`. Non-attested callers also receive
+  **anti-theft strings** on sensitive fields (e.g. match `home_team.name` =
+  `"🚨 هذا المحتوى مسروق 🚨 حمل أوسكار تيفي"`, `logo = applogo`, `deep_link`
+  on `watch_links[]` nulled). A non-attested provider can fully use the
+  **catalogue** (§5–§7) but cannot obtain **real playable streams**.
+* The `TDMuaHLS99` user-agent / `TDMuaHLS99` cookie in older notes is part of
+  the TDM anti-download path (`tdm_guard` `dl_code`/`dl_link`,
+  `tdm://premium`, `tdm_entitlement.php`, `api/v3/guard/tdm.php`), not a
+  standalone key.
+* `api/v2/home.php` banners vs `today_matches` team objects differ; cards'
+  `home_team`/`away_team` may be `{name,logo}` objects rather than strings.
 * The working signature depends on the APK signing certificate staying the
   same. If the app is re-signed (new cert), recompute `K` from the new
   `cert_sha256`.
