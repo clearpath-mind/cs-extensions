@@ -27,7 +27,7 @@
         "authors": [
             "clearpath-mind"
         ],
-        "fileSize": 40758,
+        "fileSize": 41339,
         "repositoryUrl": "https://github.com/clearpath-mind/cs-extensions",
         "language": "ar",
         "tvTypes": [
@@ -38,7 +38,7 @@
         ],
         "iconUrl": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/main/OscarTV/icon.png",
         "apiVersion": 1,
-        "fileHash": "sha256-f289218ec02a136ec8e4fe0b2f55279aab6246888fb00f10472a6c2df61bd62f"
+        "fileHash": "sha256-d6f85f0a97e66eab3713c1f41191222ea3a4135a24671921ec40da3ee05ecd16"
     },
     {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/YacineTV.cs3",
