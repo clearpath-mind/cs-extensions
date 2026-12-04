@@ -166,6 +166,24 @@ class OscarTvProvider : MainAPI() {
         }.filter { it.isNotBlank() }
     }
 
+    private fun JsonObject.teamName(key: String): String? {
+        val value = this[key] ?: return null
+        val name = when (value) {
+            is JsonPrimitive -> value.contentOrNull
+            is JsonObject -> value.str("name", "name_ar", "title_ar", "title")
+            else -> null
+        }?.trim()
+        if (name.isNullOrBlank() || name == "null") return null
+        // Detail endpoints sometimes replace stolen content with a warning string.
+        if (name.contains("مسروق") || name.contains("oscartv.app", ignoreCase = true)) return null
+        return name
+    }
+
+    private fun JsonObject.teamLogo(key: String): String? {
+        val obj = this[key] as? JsonObject ?: return null
+        return img(obj.str("logo", "image", "icon"))
+    }
+
     // -------------------------------------------------------------------- cards
 
     private fun channelCard(item: JsonObject): SearchResponse? {
@@ -180,10 +198,15 @@ class OscarTvProvider : MainAPI() {
         // Today's matches.
         if (sectionType == "today_matches" || item.containsKey("kickoff_ts")) {
             val id = item.int("id") ?: return null
-            val home = item.str("home_team").orEmpty()
-            val away = item.str("away_team").orEmpty()
+            val home = item.teamName("home_team").orEmpty()
+            val away = item.teamName("away_team").orEmpty()
             val title = if (home.isNotBlank() || away.isNotBlank()) "$home × $away" else "مباراة $id"
-            return newLiveSearchResponse(title, "oscar://match/$id", TvType.Live, fix = false)
+            val poster = img(item.str("league_logo", "poster", "banner", "thumbnail", "image"))
+                ?: item.teamLogo("home_team")
+                ?: item.teamLogo("away_team")
+            return newLiveSearchResponse(title, "oscar://match/$id", TvType.Live, fix = false) {
+                posterUrl = poster
+            }
         }
 
         // Spotlight cards carry a target type/id instead of a full object.
@@ -449,10 +472,14 @@ class OscarTvProvider : MainAPI() {
 
     private suspend fun loadMatch(id: String, url: String): LoadResponse? {
         val data = api("api/matches/show.php", "id=$id")?.dataObj() ?: return null
-        val home = data.str("home_team").orEmpty()
-        val away = data.str("away_team").orEmpty()
+        val home = data.teamName("home_team").orEmpty()
+        val away = data.teamName("away_team").orEmpty()
         val title = if (home.isNotBlank() || away.isNotBlank()) "$home × $away" else "مباراة $id"
+        val poster = img(data.str("league_logo"))
+            ?: data.teamLogo("home_team")
+            ?: data.teamLogo("away_team")
         return newLiveStreamLoadResponse(title, url, url) {
+            posterUrl = poster
             plot = data.str("league_name")
             tags = listOfNotNull(data.str("league_name"), data.str("status"))
         }
