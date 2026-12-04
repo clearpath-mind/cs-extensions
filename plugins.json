@@ -19,28 +19,6 @@
         "fileHash": "sha256-7c93e579e680b1808eae5ba21d60663944d209fe5dd87c59e7e31eec22e0c23f"
     },
     {
-        "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/OscarTV.cs3",
-        "status": 1,
-        "version": 4,
-        "name": "OscarTV",
-        "internalName": "OscarTV",
-        "authors": [
-            "clearpath-mind"
-        ],
-        "fileSize": 41419,
-        "repositoryUrl": "https://github.com/clearpath-mind/cs-extensions",
-        "language": "ar",
-        "tvTypes": [
-            "Movie",
-            "TvSeries",
-            "Anime",
-            "Live"
-        ],
-        "iconUrl": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/main/OscarTV/icon.png",
-        "apiVersion": 1,
-        "fileHash": "sha256-2d2f00d0282eb4c9b1bc78d9936648ef0241ae17b197f8219394229768b59967"
-    },
-    {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/YacineTV.cs3",
         "status": 1,
         "version": 29,
