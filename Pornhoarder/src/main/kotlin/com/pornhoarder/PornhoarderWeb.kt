@@ -48,7 +48,7 @@ object PornhoarderWeb {
 
     // The player is script-driven, so after the play form there is usually no iframe tag to read.
     // This probe collects whatever the player exposed: frames, media elements and fetched streams.
-    private const val PROBE_MEDIA_JS = """
+    private val PROBE_MEDIA_JS = """
         (function(){
           try {
             var out = {iframes: [], media: [], video: null};
