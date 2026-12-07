@@ -43,13 +43,13 @@
     {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/Pornhoarder.cs3",
         "status": 1,
-        "version": 1,
+        "version": 2,
         "name": "Pornhoarder",
         "internalName": "Pornhoarder",
         "authors": [
             "clearpath-mind"
         ],
-        "fileSize": 46713,
+        "fileSize": 47298,
         "repositoryUrl": "https://github.com/clearpath-mind/cs-extensions",
         "language": "en",
         "tvTypes": [
@@ -57,7 +57,7 @@
         ],
         "iconUrl": "https://pornhoarder.tv/apple-touch-icon.png",
         "apiVersion": 1,
-        "fileHash": "sha256-827e5612e5c8af16f183bb0f9daa8635795117b5b56740c45de6d007f066b863"
+        "fileHash": "sha256-45b67aed42c06bb25869cd3652f366767868fd23e19316957447f3c0d8e9f60e"
     },
     {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/YacineTV.cs3",
