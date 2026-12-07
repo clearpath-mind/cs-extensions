@@ -20,7 +20,11 @@ import com.lagradost.cloudstream3.newHomePageResponse
 import com.lagradost.cloudstream3.newMovieLoadResponse
 import com.lagradost.cloudstream3.newMovieSearchResponse
 import com.lagradost.cloudstream3.utils.ExtractorLink
+import com.lagradost.cloudstream3.utils.ExtractorLinkType
+import com.lagradost.cloudstream3.utils.M3u8Helper
+import com.lagradost.cloudstream3.utils.Qualities
 import com.lagradost.cloudstream3.utils.loadExtractor
+import com.lagradost.cloudstream3.utils.newExtractorLink
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -111,16 +115,17 @@ class PornhoarderProvider(private val context: Context) : MainAPI() {
         postData: String? = null,
         submitSelector: String? = null,
         waitForSelector: String? = null,
+        collectMedia: Boolean = false,
     ): PornhoarderWebResult? {
         val activity = activeActivity() ?: return null
         PornhoarderWeb.seedCookies()
 
-        val first = PornhoarderWeb.load(activity, url, userAgent, postData, submitSelector, waitForSelector)
+        val first = PornhoarderWeb.load(activity, url, userAgent, postData, submitSelector, waitForSelector, collectMedia)
         if (first != null && !isCloudflareBlock(first.code, first.body)) return first
 
         cfLock.withLock {
             // Another coroutine may have cleared the challenge while this one was waiting.
-            val second = PornhoarderWeb.load(activity, url, userAgent, postData, submitSelector, waitForSelector)
+            val second = PornhoarderWeb.load(activity, url, userAgent, postData, submitSelector, waitForSelector, collectMedia)
             if (second != null && !isCloudflareBlock(second.code, second.body)) return second
 
             purgeStaleClearance(url)
@@ -130,7 +135,7 @@ class PornhoarderProvider(private val context: Context) : MainAPI() {
             Log.d(tag, "Cloudflare cleared for $target (final ${solved.finalUrl})")
         }
 
-        return PornhoarderWeb.load(activity, url, userAgent, postData, submitSelector, waitForSelector)
+        return PornhoarderWeb.load(activity, url, userAgent, postData, submitSelector, waitForSelector, collectMedia)
     }
 
     // ------------------------------------------------------------------
@@ -272,16 +277,18 @@ class PornhoarderProvider(private val context: Context) : MainAPI() {
 
         var found = false
         for (playerUrl in playerUrls) {
-            // player.php shows a "Press to play" form; submitting it yields the real embed.
+            // player.php shows a "Press to play" form. Submitting it starts a script-driven
+            // player, so afterwards collect every frame/media URL instead of tag-scraping once.
             val played = webRequest(
                 playerUrl,
                 submitSelector = "#form-button-click",
-                waitForSelector = "iframe[src], video, source",
+                collectMedia = true,
             ) ?: continue
             val playedBase = played.finalUrl.takeIf { it.startsWith("http") } ?: playerUrl
             val playedDoc = Jsoup.parse(played.body, playedBase)
 
             val embeds = linkedSetOf<String>()
+            played.mediaUrls.forEach(embeds::add)
             playedDoc.select("iframe[src]").forEach { el ->
                 toAbsolute(el.attr("src"), playedBase)?.let(embeds::add)
             }
@@ -291,12 +298,42 @@ class PornhoarderProvider(private val context: Context) : MainAPI() {
             if (playedBase != playerUrl && !hostOf(playedBase).contains("pornhoarder")) {
                 embeds.add(playedBase)
             }
+            if (playedDoc.selectFirst(".captcha-holder, .captcha-button, .captcha-checkbox") != null) {
+                Log.d(tag, "Player shows a captcha at $playerUrl")
+            }
             if (embeds.isEmpty()) {
                 Log.d(tag, "No embed after play form at $playerUrl (${played.body.length} bytes)")
+                continue
             }
-            for (embed in embeds) {
+            Log.d(
+                tag,
+                "Player candidates (${embeds.size}): " +
+                    embeds.take(6).joinToString(", ") { hostOf(it).ifBlank { it.take(60) } },
+            )
+
+            // Iframe embeds first (extractors know those hosts), then direct media, capped so
+            // one ad-heavy page cannot stall the whole load.
+            val ordered = embeds.sortedBy { if (looksLikeMediaUrl(it)) 1 else 0 }
+            for (embed in ordered.take(8)) {
                 val host = hostOf(embed)
                 if (host.isBlank() || host.contains("pornhoarder")) continue
+                if (looksLikeMediaUrl(embed)) {
+                    val emitted = runCatching {
+                        if (embed.contains(".m3u8", ignoreCase = true)) {
+                            M3u8Helper.generateM3u8(name, embed, playerUrl).forEach(callback)
+                        } else {
+                            callback(
+                                newExtractorLink(name, name, embed, ExtractorLinkType.VIDEO) {
+                                    this.referer = playerUrl
+                                    this.quality = Qualities.Unknown.value
+                                }
+                            )
+                        }
+                        true
+                    }.getOrDefault(false)
+                    if (emitted) found = true
+                    continue
+                }
                 runCatching {
                     if (loadExtractor(embed, playerUrl, subtitleCallback, callback)) {
                         found = true

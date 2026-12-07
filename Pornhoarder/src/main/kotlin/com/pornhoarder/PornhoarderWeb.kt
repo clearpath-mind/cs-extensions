@@ -5,6 +5,8 @@ import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -14,6 +16,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import org.json.JSONTokener
 
 data class PornhoarderWebResult(
@@ -21,6 +24,8 @@ data class PornhoarderWebResult(
     val body: String,
     val finalUrl: String,
     val error: String = "",
+    /** Media/embed URLs observed in the page or on the network while it was open. */
+    val mediaUrls: List<String> = emptyList(),
 )
 
 /**
@@ -35,9 +40,32 @@ object PornhoarderWeb {
     private const val CHALLENGE_GRACE_MS = 4_000L
     private const val WAIT_SELECTOR_TIMEOUT_MS = 8_000L
     private const val POLL_INTERVAL_MS = 500L
+    private const val MEDIA_PROBE_TIMEOUT_MS = 15_000L
+    private const val MEDIA_PROBE_INTERVAL_MS = 1_000L
 
     private const val READ_HTML_JS =
         "(function(){try{return document.documentElement?document.documentElement.outerHTML:'';}catch(e){return '';}})();"
+
+    // The player is script-driven, so after the play form there is usually no iframe tag to read.
+    // This probe collects whatever the player exposed: frames, media elements and fetched streams.
+    private const val PROBE_MEDIA_JS = """
+        (function(){
+          try {
+            var out = {iframes: [], media: [], video: null};
+            document.querySelectorAll('iframe[src]').forEach(function(f){ if (f.src) out.iframes.push(f.src); });
+            var v = document.querySelector('video');
+            if (v) { out.video = v.currentSrc || v.src || null; }
+            document.querySelectorAll('source[src]').forEach(function(s){ out.media.push(s.src); });
+            try {
+              performance.getEntriesByType('resource').forEach(function(e){
+                var u = e.name || '';
+                if (/\.(m3u8|mp4|webm|mpd)(\?|$)/i.test(u) || /\/(hls|dash)\//i.test(u)) out.media.push(u);
+              });
+            } catch (e) {}
+            return JSON.stringify(out);
+          } catch (e) { return '{}'; }
+        })();
+    """.trimIndent()
 
     // Cookies handed over by the user: site preferences (0---0---1---1) and the adult
     // acknowledgement flag. PHPSESSID is deliberately not seeded: it is ephemeral and the
@@ -90,7 +118,9 @@ object PornhoarderWeb {
      * [postData], when set, is sent as an urlencoded POST body. [submitSelector], when set, loads
      * the page normally and then submits that form exactly like the site's own button would
      * (used for the player's "Press to play" form). [waitForSelector] delays the HTML capture
-     * until the selector appears or a short timeout passes.
+     * until the selector appears or a short timeout passes. [collectMedia] keeps probing the
+     * page after it settles and returns every frame/media URL it can see, including network
+     * requests the page made (script-driven players expose no usable tags).
      */
     suspend fun load(
         activity: Activity,
@@ -99,6 +129,7 @@ object PornhoarderWeb {
         postData: String? = null,
         submitSelector: String? = null,
         waitForSelector: String? = null,
+        collectMedia: Boolean = false,
     ): PornhoarderWebResult? = navLock.withLock {
         withContext(Dispatchers.Main) {
             if (activity.isFinishing || activity.isDestroyed) return@withContext null
@@ -107,13 +138,9 @@ object PornhoarderWeb {
             seedCookies()
 
             val deferred = CompletableDeferred<PornhoarderWebResult>()
+            val mediaRequests = java.util.Collections.synchronizedList(mutableListOf<String>())
             var pendingChallenge: PornhoarderWebResult? = null
             var submittedForm = false
-
-            fun decodeJsString(raw: String?): String {
-                if (raw.isNullOrBlank() || raw == "null") return ""
-                return runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull().orEmpty()
-            }
 
             fun capture(target: WebView) {
                 target.evaluateJavascript(READ_HTML_JS) { raw ->
@@ -136,6 +163,26 @@ object PornhoarderWeb {
                         mainHandler.postDelayed(
                             { pollThenCapture(target, selector, waited + POLL_INTERVAL_MS) },
                             POLL_INTERVAL_MS,
+                        )
+                    }
+                }
+            }
+
+            fun pollMedia(target: WebView, initial: PornhoarderWebResult, waited: Long) {
+                if (deferred.isCompleted) return
+                target.evaluateJavascript(PROBE_MEDIA_JS) { raw ->
+                    if (deferred.isCompleted) return@evaluateJavascript
+                    val network = synchronized(mediaRequests) { mediaRequests.toList() }
+                    val found = (parseProbe(raw) + network).distinct()
+                    // Give the player a couple of seconds after the first hit so all its
+                    // sources are collected, but do not stall on a page that never plays.
+                    val ready = found.isNotEmpty() && waited >= 2_000L
+                    if (ready || waited >= MEDIA_PROBE_TIMEOUT_MS) {
+                        deferred.complete(initial.copy(mediaUrls = found))
+                    } else {
+                        mainHandler.postDelayed(
+                            { pollMedia(target, initial, waited + MEDIA_PROBE_INTERVAL_MS) },
+                            MEDIA_PROBE_INTERVAL_MS,
                         )
                     }
                 }
@@ -166,10 +213,27 @@ object PornhoarderWeb {
                     }
                     return
                 }
+                if (collectMedia) {
+                    pollMedia(target, result, 0)
+                    return
+                }
                 if (waitForSelector != null) pollThenCapture(target, waitForSelector, 0) else capture(target)
             }
 
             view.webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    interceptedView: WebView?,
+                    request: WebResourceRequest?,
+                ): WebResourceResponse? {
+                    val requested = request?.url?.toString()
+                    if (requested != null && looksLikeMediaUrl(requested)) {
+                        synchronized(mediaRequests) {
+                            if (!mediaRequests.contains(requested)) mediaRequests.add(requested)
+                        }
+                    }
+                    return super.shouldInterceptRequest(interceptedView, request)
+                }
+
                 override fun onPageFinished(finishedView: WebView?, finishedUrl: String?) {
                     super.onPageFinished(finishedView, finishedUrl)
                     val target = finishedView ?: return
@@ -254,4 +318,35 @@ object PornhoarderWeb {
         activeUserAgent = agent
         return created
     }
+
+    private fun decodeJsString(raw: String?): String {
+        if (raw.isNullOrBlank() || raw == "null") return ""
+        return runCatching { JSONTokener(raw).nextValue() as? String }.getOrNull().orEmpty()
+    }
+
+    private fun parseProbe(raw: String?): List<String> {
+        val text = decodeJsString(raw)
+        if (text.isBlank() || text == "{}") return emptyList()
+        return runCatching {
+            val json = JSONObject(text)
+            val result = linkedSetOf<String>()
+            listOf("iframes", "media").forEach { key ->
+                val array = json.optJSONArray(key) ?: return@forEach
+                for (index in 0 until array.length()) {
+                    array.optString(index).trim().takeIf { it.isNotBlank() }?.let(result::add)
+                }
+            }
+            json.optString("video").trim().takeIf { it.isNotBlank() }?.let(result::add)
+            result.toList()
+        }.getOrDefault(emptyList())
+    }
+}
+
+private val MEDIA_URL_HINTS = listOf(".m3u8", ".mp4", ".webm", ".mpd", "/hls/", "/dash/")
+
+/** True when a URL looks like a playable media manifest/file rather than a page or embed. */
+internal fun looksLikeMediaUrl(url: String): Boolean {
+    val lower = url.lowercase()
+    if (lower.startsWith("data:") || lower.startsWith("blob:")) return false
+    return MEDIA_URL_HINTS.any { lower.contains(it) }
 }
