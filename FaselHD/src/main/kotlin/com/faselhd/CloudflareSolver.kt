@@ -128,6 +128,9 @@ object CloudflareSolver {
                     if (host == "challenges.cloudflare.com" || host.endsWith(".challenges.cloudflare.com")) {
                         return true
                     }
+                    // FaselHD rotates mirrors (fasel-hd.co, faselhd.cc, faselhdx.bid, ...), so any
+                    // main-frame hop inside that family belongs to the same verification flow.
+                    if (host.replace("-", "").replace(".", "").contains("fasel")) return true
                     val rootDomain = targetHost.split('.').takeLast(2).joinToString(".")
                     return host == targetHost || host == rootDomain || host.endsWith(".$rootDomain")
                 }
@@ -215,6 +218,7 @@ object CloudflareSolver {
                     isFocusable = true
                     isFocusableInTouchMode = true
                     isClickable = true
+                    setBackgroundColor(Color.WHITE)
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
@@ -243,8 +247,21 @@ object CloudflareSolver {
                         return !isAllowedMainFrame(request.url.toString())
                     }
 
+                    override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                        super.onPageStarted(view, url, favicon)
+                        statusView?.text = "جارٍ تحميل الصفحة…\n${url.orEmpty()}"
+                    }
+
+                    @Deprecated("Deprecated in Java")
+                    override fun onReceivedError(view: WebView?, errorCode: Int, description: String?, failingUrl: String?) {
+                        super.onReceivedError(view, errorCode, description, failingUrl)
+                        statusView?.text =
+                            "تعذّر تحميل الصفحة ($errorCode): ${description.orEmpty()}\n${failingUrl.orEmpty()}"
+                    }
+
                     override fun onPageFinished(view: WebView?, url: String?) {
                         super.onPageFinished(view, url)
+                        statusView?.text = "تم تحميل الصفحة، جارٍ الفحص…\n${url.orEmpty()}"
                         inspectCurrentPage()
                     }
                 }

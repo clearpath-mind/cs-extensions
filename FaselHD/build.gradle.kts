@@ -1,11 +1,10 @@
-version = 1
+version = 2
 
 android {
     namespace = "com.faselhd"
 }
 
 cloudstream {
-    description = "فاصل إعلاني — أفلام ومسلسلات وأنمي مترجمة."
     authors = listOf("clearpath-mind")
     language = "ar"
 
