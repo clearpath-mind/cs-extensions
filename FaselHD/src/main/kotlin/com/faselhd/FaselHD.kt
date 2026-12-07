@@ -505,11 +505,9 @@ class FaselHD(private val context: Context) : MainAPI() {
     }
 
     override val mainPage = mainPageOf(
-        // "$mainUrl/main" to "الرئيسية",
+        "$mainUrl/episodes" to "أحدث الحلقات",
         "$mainUrl/movies" to "أفلام أجنبية",
         "$mainUrl/series" to "مسلسلات أجنبية",
-        "$mainUrl/episodes" to "أحدث الحلقات",
-        "$mainUrl/most_recent" to "أحدث الإضافات"
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
