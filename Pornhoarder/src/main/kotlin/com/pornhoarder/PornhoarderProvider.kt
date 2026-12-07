@@ -338,18 +338,39 @@ class PornhoarderProvider(private val context: Context) : MainAPI() {
     }
 
     private fun Element.toSearchResult(base: String): SearchResponse? {
-        val link = selectFirst("a.video-link[href]") ?: selectFirst("a[href*='/video/']") ?: return null
+        val link = selectFirst("a.video-link[href]") ?: selectFirst("a[href*='/pornvideo/']") ?: return null
         val href = toAbsolute(link.attr("href"), base) ?: return null
-        if (!href.contains("/video/")) return null
+        if (!videoPath.containsMatchIn(href)) return null
         val rawTitle = selectFirst(".video-content h1, h1, h2")?.text()?.trim()?.takeIf { it.isNotBlank() }
             ?: link.attr("title").trim().takeIf { it.isNotBlank() }
             ?: return null
         val title = cleanTitle(rawTitle)
-        if (title.isBlank()) return null
-        val poster = selectFirst(".video-image.primary.b-lazy[data-src], .video-image[data-src], img[data-src], img[src]")
-            ?.let { it.attr("data-src").ifBlank { it.attr("src") } }
+        if (title.isBlank() || title.lowercase() in placeholderTitles) return null
         return newMovieSearchResponse(title, href, TvType.NSFW) {
-            this.posterUrl = toAbsolute(poster, base)
+            this.posterUrl = toAbsolute(cardPoster(), base)
         }
+    }
+
+    /** Matches both the current `/pornvideo/…` pages and legacy `/video/…` mirrors. */
+    private val videoPath = Regex("""/(?:porn)?video/""", RegexOption.IGNORE_CASE)
+
+    private val placeholderTitles = setOf("video", "videos", "watch", "porn video", "advertisement", "ads")
+
+    /**
+     * Cards carry the thumbnail either in `data-src`/`src` or as an inline
+     * `background-image: url(...)` once the lazy loader has swapped it in.
+     */
+    private fun Element.cardPoster(): String? {
+        val node = selectFirst(
+            ".video-image.primary[data-src], .video-image[data-src], " +
+                ".video-image.primary[style], .video-image[style], " +
+                "img[data-src], img[src]:not([src*='server_icons'])"
+        ) ?: return null
+        val direct = node.attr("data-src").ifBlank { node.attr("src") }.trim()
+        if (direct.isNotBlank()) return direct
+        val style = node.attr("style")
+        return Regex("""url\((?:&quot;|['"])?(.*?)(?:&quot;|['"])?\)""")
+            .find(style)?.groupValues?.get(1)?.trim()
+            ?.takeIf { it.isNotBlank() && !it.startsWith("data:") }
     }
 }

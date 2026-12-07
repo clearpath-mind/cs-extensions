@@ -39,8 +39,13 @@ object PornhoarderWeb {
     private const val READ_HTML_JS =
         "(function(){try{return document.documentElement?document.documentElement.outerHTML:'';}catch(e){return '';}})();"
 
-    // Site preference cookie handed over by the user (0---0---1---1): content/filter settings.
-    private const val SETTINGS_COOKIE = "pornhoarder_settings=0---0---1---1"
+    // Cookies handed over by the user: site preferences (0---0---1---1) and the adult
+    // acknowledgement flag. PHPSESSID is deliberately not seeded: it is ephemeral and the
+    // WebView gets its own session after Cloudflare clearance.
+    private val SEED_COOKIES = listOf(
+        "pornhoarder_settings=0---0---1---1",
+        "pornhoarder_a=1",
+    )
     private val COOKIE_HOSTS = listOf(
         "https://pornhoarder.tv/",
         "https://pornhoarder.net/",
@@ -57,7 +62,9 @@ object PornhoarderWeb {
         runCatching {
             val cookieManager = CookieManager.getInstance()
             COOKIE_HOSTS.forEach { host ->
-                cookieManager.setCookie(host, "$SETTINGS_COOKIE; Path=/")
+                SEED_COOKIES.forEach { cookie ->
+                    cookieManager.setCookie(host, "$cookie; Path=/")
+                }
             }
             cookieManager.flush()
         }
