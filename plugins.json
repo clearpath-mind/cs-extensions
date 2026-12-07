@@ -2,13 +2,13 @@
     {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/FaselHD.cs3",
         "status": 1,
-        "version": 3,
+        "version": 4,
         "name": "FaselHD",
         "internalName": "FaselHD",
         "authors": [
             "clearpath-mind"
         ],
-        "fileSize": 86418,
+        "fileSize": 86263,
         "repositoryUrl": "https://github.com/clearpath-mind/cs-extensions",
         "language": "ar",
         "tvTypes": [
@@ -19,7 +19,7 @@
         ],
         "iconUrl": "https://static.faselhdcdn.com/wp-content/themes/faselhd_2020/images/favicon.png",
         "apiVersion": 1,
-        "fileHash": "sha256-a93dfb9e32d1f17d62a2d7e486932ad4a86545a31305144323e57e10108b816e"
+        "fileHash": "sha256-2a9fc59060dd10f724f6707bdc10ea8dee6f90ef5f8bf3311205a151ea1df6ff"
     },
     {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/FreeSidePlus.cs3",
