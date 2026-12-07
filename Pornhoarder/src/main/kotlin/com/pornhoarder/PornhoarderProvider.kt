@@ -298,9 +298,36 @@ class PornhoarderProvider(private val context: Context) : MainAPI() {
             if (playedBase != playerUrl && !hostOf(playedBase).contains("pornhoarder")) {
                 embeds.add(playedBase)
             }
-            if (playedDoc.selectFirst(".captcha-holder, .captcha-button, .captcha-checkbox") != null) {
-                Log.d(tag, "Player shows a captcha at $playerUrl")
+            val captcha = playedDoc.selectFirst(".captcha-holder, .captcha-button, .captcha-checkbox") != null
+            if (captcha) Log.d(tag, "Player shows a captcha at $playerUrl")
+
+            fun usable(candidate: String): Boolean {
+                val candidateHost = hostOf(candidate)
+                return candidateHost.isNotBlank() && !candidateHost.contains("pornhoarder")
             }
+
+            // The script player may hide its source or sit behind a captcha; a visible WebView
+            // lets the user press play / solve it while we keep probing for the stream.
+            if (captcha || embeds.none { usable(it) }) {
+                val activity = activeActivity()
+                if (activity != null) {
+                    Log.d(tag, "Opening interactive player for $playerUrl")
+                    val interactive = PornhoarderWeb.loadInteractive(activity, playerUrl, userAgent)
+                    if (interactive != null) {
+                        val interactiveBase = interactive.finalUrl.takeIf { it.startsWith("http") } ?: playerUrl
+                        embeds.addAll(interactive.mediaUrls)
+                        val interactiveDoc = Jsoup.parse(interactive.body, interactiveBase)
+                        interactiveDoc.select("iframe[src]").forEach { el ->
+                            toAbsolute(el.attr("src"), interactiveBase)?.let(embeds::add)
+                        }
+                        interactiveDoc.select("video[src], source[src]").forEach { el ->
+                            toAbsolute(el.attr("src"), interactiveBase)?.let(embeds::add)
+                        }
+                        Log.d(tag, "Interactive player returned ${interactive.mediaUrls.size} media URLs")
+                    }
+                }
+            }
+
             if (embeds.isEmpty()) {
                 Log.d(tag, "No embed after play form at $playerUrl (${played.body.length} bytes)")
                 continue

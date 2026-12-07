@@ -1,6 +1,7 @@
 package com.pornhoarder
 
 import android.app.Activity
+import android.app.Dialog
 import android.os.Handler
 import android.os.Looper
 import android.view.ViewGroup
@@ -10,6 +11,9 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -42,6 +46,8 @@ object PornhoarderWeb {
     private const val POLL_INTERVAL_MS = 500L
     private const val MEDIA_PROBE_TIMEOUT_MS = 15_000L
     private const val MEDIA_PROBE_INTERVAL_MS = 1_000L
+    private const val INTERACTIVE_TIMEOUT_MS = 180_000L
+    private const val INTERACTIVE_PROBE_INTERVAL_MS = 1_000L
 
     private const val READ_HTML_JS =
         "(function(){try{return document.documentElement?document.documentElement.outerHTML:'';}catch(e){return '';}})();"
@@ -275,6 +281,205 @@ object PornhoarderWeb {
         }
     }
 
+    /**
+     * Shows the player in a visible WebView so the user can press play or solve the site's
+     * captcha, and returns every media URL the page exposes. Used when the hidden session ends
+     * up on a captcha or on a script player that never reveals a source by itself.
+     */
+    suspend fun loadInteractive(
+        activity: Activity,
+        url: String,
+        userAgent: String,
+    ): PornhoarderWebResult? = navLock.withLock {
+        withContext(Dispatchers.Main) {
+            if (activity.isFinishing || activity.isDestroyed) return@withContext null
+            seedCookies()
+
+            val deferred = CompletableDeferred<PornhoarderWebResult?>()
+            val mediaRequests = java.util.Collections.synchronizedList(mutableListOf<String>())
+            var dialog: Dialog? = null
+            var web: WebView? = null
+            var pollStarted = false
+            var timeoutRunnable: Runnable? = null
+
+            fun cleanup() {
+                timeoutRunnable?.let(mainHandler::removeCallbacks)
+                web?.let { view ->
+                    runCatching {
+                        view.stopLoading()
+                        (view.parent as? ViewGroup)?.removeView(view)
+                        view.destroy()
+                    }
+                }
+                web = null
+                runCatching { dialog?.dismiss() }
+                dialog = null
+            }
+
+            fun complete(result: PornhoarderWebResult?) {
+                if (deferred.isCompleted) return
+                cleanup()
+                deferred.complete(result)
+            }
+
+            val root = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
+            val titleView = TextView(activity).apply {
+                text = "Pornhoarder player"
+                textSize = 16f
+            }
+            val doneButton = Button(activity).apply {
+                text = "Done"
+                isAllCaps = false
+            }
+            val cancelButton = Button(activity).apply {
+                text = "Cancel"
+                isAllCaps = false
+                setOnClickListener { complete(null) }
+            }
+            val header = LinearLayout(activity).apply { orientation = LinearLayout.HORIZONTAL }
+            header.addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            header.addView(doneButton)
+            header.addView(cancelButton)
+
+            val message = TextView(activity).apply {
+                text = "Press play and complete any captcha here. The stream is captured automatically."
+                textSize = 13f
+            }
+
+            val playerView = WebView(activity).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+                isFocusable = true
+                isFocusableInTouchMode = true
+                settings.apply {
+                    javaScriptEnabled = true
+                    domStorageEnabled = true
+                    databaseEnabled = true
+                    userAgentString = userAgent
+                    useWideViewPort = true
+                    loadWithOverviewMode = true
+                    javaScriptCanOpenWindowsAutomatically = false
+                    setSupportMultipleWindows(false)
+                    mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    loadsImagesAutomatically = true
+                    blockNetworkImage = false
+                    cacheMode = WebSettings.LOAD_DEFAULT
+                }
+                CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+            }
+            web = playerView
+
+            fun collectProbe(raw: String?): List<String> {
+                val network = synchronized(mediaRequests) { mediaRequests.toList() }
+                return (parseProbe(raw) + network).distinct()
+            }
+
+            fun finishWithCurrentPage(target: WebView, found: List<String>) {
+                target.evaluateJavascript(READ_HTML_JS) { raw ->
+                    if (!deferred.isCompleted) {
+                        complete(
+                            PornhoarderWebResult(
+                                code = 200,
+                                body = decodeJsString(raw),
+                                finalUrl = target.url ?: url,
+                                mediaUrls = found,
+                            )
+                        )
+                    }
+                }
+            }
+
+            fun poll(target: WebView, waited: Long) {
+                if (deferred.isCompleted) return
+                target.evaluateJavascript(PROBE_MEDIA_JS) { raw ->
+                    if (deferred.isCompleted) return@evaluateJavascript
+                    val found = collectProbe(raw)
+                    if (found.isNotEmpty()) {
+                        message.text = "Stream found (${found.size}). Closing…"
+                        finishWithCurrentPage(target, found)
+                    } else if (waited >= INTERACTIVE_TIMEOUT_MS) {
+                        finishWithCurrentPage(target, emptyList())
+                    } else {
+                        mainHandler.postDelayed(
+                            { poll(target, waited + INTERACTIVE_PROBE_INTERVAL_MS) },
+                            INTERACTIVE_PROBE_INTERVAL_MS,
+                        )
+                    }
+                }
+            }
+
+            playerView.webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    interceptedView: WebView?,
+                    request: WebResourceRequest?,
+                ): WebResourceResponse? {
+                    val requested = request?.url?.toString()
+                    if (requested != null && looksLikeMediaUrl(requested)) {
+                        synchronized(mediaRequests) {
+                            if (!mediaRequests.contains(requested)) mediaRequests.add(requested)
+                        }
+                    }
+                    return super.shouldInterceptRequest(interceptedView, request)
+                }
+
+                override fun onPageFinished(finishedView: WebView?, finishedUrl: String?) {
+                    super.onPageFinished(finishedView, finishedUrl)
+                    val target = finishedView ?: return
+                    if (deferred.isCompleted || pollStarted) return
+                    pollStarted = true
+                    poll(target, 0)
+                }
+            }
+
+            doneButton.setOnClickListener {
+                val target = web
+                if (target == null) {
+                    complete(null)
+                } else {
+                    target.evaluateJavascript(PROBE_MEDIA_JS) { raw ->
+                        finishWithCurrentPage(target, collectProbe(raw))
+                    }
+                }
+            }
+
+            root.addView(header)
+            root.addView(message)
+            root.addView(playerView)
+
+            val playerDialog = Dialog(activity).apply {
+                setContentView(root)
+                setCancelable(true)
+                setOnCancelListener { complete(null) }
+            }
+            dialog = playerDialog
+            val shown = runCatching {
+                playerDialog.show()
+                playerDialog.window?.setLayout(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                playerView.requestFocus()
+                playerView.loadUrl(url)
+            }.isSuccess
+            if (!shown) {
+                complete(null)
+                return@withContext null
+            }
+
+            val timeout = Runnable {
+                if (!deferred.isCompleted) finishWithCurrentPage(playerView, emptyList())
+            }
+            timeoutRunnable = timeout
+            mainHandler.postDelayed(timeout, INTERACTIVE_TIMEOUT_MS)
+
+            try {
+                deferred.await()
+            } finally {
+                // Also runs on cancellation (user leaves the player); cleanup is idempotent.
+                cleanup()
+            }
+        }
+    }
+
     private fun ensure(activity: Activity, root: ViewGroup, agent: String): WebView? {
         val existing = webView
         if (existing != null && ownerActivity === activity && !activity.isFinishing && !activity.isDestroyed) {
@@ -333,10 +538,14 @@ object PornhoarderWeb {
             listOf("iframes", "media").forEach { key ->
                 val array = json.optJSONArray(key) ?: return@forEach
                 for (index in 0 until array.length()) {
-                    array.optString(index).trim().takeIf { it.isNotBlank() }?.let(result::add)
+                    array.optString(index).trim()
+                        .takeIf { it.startsWith("http", ignoreCase = true) }
+                        ?.let(result::add)
                 }
             }
-            json.optString("video").trim().takeIf { it.isNotBlank() }?.let(result::add)
+            json.optString("video").trim()
+                .takeIf { it.startsWith("http", ignoreCase = true) }
+                ?.let(result::add)
             result.toList()
         }.getOrDefault(emptyList())
     }
