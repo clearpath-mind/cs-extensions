@@ -7,6 +7,7 @@ import android.util.Log
 import android.webkit.CookieManager
 import android.webkit.WebSettings
 import com.lagradost.cloudstream3.CommonActivity
+import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.LoadResponse
 import com.lagradost.cloudstream3.MainAPI
@@ -142,12 +143,17 @@ class PornhoarderProvider(private val context: Context) : MainAPI() {
             "popular" -> fetchAjax(page, sort = 2)
             else -> {
                 val url = if (page <= 1) "$mainUrl/random-videos/" else "$mainUrl/random-videos/?page=$page"
-                val res = webRequest(url) ?: return newHomePageResponse(request.name, emptyList(), false)
+                val res = webRequest(url)
+                    ?: return newHomePageResponse(
+                        HomePageList(request.name, emptyList(), isHorizontalImages = true),
+                        false,
+                    )
                 val base = res.finalUrl.takeIf { it.startsWith("http") } ?: url
                 parseCards(Jsoup.parse(res.body, base), base)
             }
         }
-        return newHomePageResponse(request.name, items, items.isNotEmpty())
+        // Posters on Pornhoarder are landscape stills, so use horizontal cards.
+        return newHomePageResponse(HomePageList(request.name, items, isHorizontalImages = true), items.isNotEmpty())
     }
 
     private suspend fun fetchAjax(page: Int, sort: Int, query: String = ""): List<SearchResponse> {
