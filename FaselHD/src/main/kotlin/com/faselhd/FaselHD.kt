@@ -509,16 +509,9 @@ class FaselHD(private val context: Context) : MainAPI() {
         "$mainUrl/movies" to "أفلام أجنبية",
         "$mainUrl/series" to "مسلسلات أجنبية",
         "$mainUrl/episodes" to "أحدث الحلقات",
-        "$mainUrl/asian-episodes" to "حلقات آسيوية",
-        "$mainUrl/anime-episodes" to "حلقات الأنمي",
-        "$mainUrl/anime" to "الأنمي",
-        "$mainUrl/anime-movies" to "أفلام الأنمي",
-        "$mainUrl/asian-movies" to "أفلام آسيوية",
-        "$mainUrl/asian-series" to "مسلسلات آسيوية",
         "$mainUrl/tvepisodes" to "حلقات البرامج",
         "$mainUrl/tvshows" to "البرامج",
         "$mainUrl/dubbed-movies" to "أفلام مدبلجة",
-        "$mainUrl/hindi" to "أفلام هندية",
         "$mainUrl/all-movies" to "جميع الأفلام",
         "$mainUrl/most_recent" to "أحدث الإضافات"
     )
