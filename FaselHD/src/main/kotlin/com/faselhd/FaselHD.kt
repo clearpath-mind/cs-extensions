@@ -285,6 +285,20 @@ class FaselHD(private val context: Context) : MainAPI() {
 
         if (!challengeDetected) return Jsoup.parse("", cleanUrl)
         return cfLock.withLock {
+            // cf_clearance belongs to the WebView's Chromium stack; replaying it through
+            // OkHttp gets challenged again, so load the page in the cleared WebView first.
+            val webViewPage = try {
+                activeActivity()?.let { FaselHDWebView.loadHtml(it, cleanUrl, userAgent) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            if (webViewPage != null && isValidFaselHdHtml(webViewPage.code, webViewPage.body)) {
+                return@withLock Jsoup.parse(webViewPage.body, webViewPage.finalUrl.ifBlank { cleanUrl })
+            }
+
+            FaselHDWebView.destroy()
             purgeStaleClearance(cleanUrl)
             val solved = CloudflareSolver.solve(activeActivity(), cleanUrl, userAgent)
                 ?: return@withLock Jsoup.parse("", cleanUrl)
