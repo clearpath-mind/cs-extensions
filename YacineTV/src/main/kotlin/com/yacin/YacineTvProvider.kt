@@ -277,18 +277,32 @@ class YacineTvProvider : MainAPI() {
         return tryHosts(path)
     }
 
+    /** HTTPS first, then plain HTTP for the same host. The WAF 403s the
+     *  stream endpoints (/channel/{id}, /event/{id}) over HTTPS while
+     *  HTTP passes; the events feed is the reverse, so both are tried. */
+    private fun schemeVariants(host: String): List<String> =
+        if (host.startsWith("https://")) listOf(host, "http://" + host.removePrefix("https://"))
+        else listOf(host)
+
     private suspend fun tryHosts(path: String): String? {
         for (host in apiHosts()) {
-            try {
-                val res = app.get(
-                    join(host, path),
-                    headers = mapOf("User-Agent" to "okhttp/4.12.0"),
-                    timeout = 15,
-                )
+            for (base in schemeVariants(host)) {
+                val res = try {
+                    app.get(
+                        join(base, path),
+                        headers = mapOf("User-Agent" to "okhttp/4.12.0"),
+                        timeout = 15,
+                    )
+                } catch (_: Exception) { null }
+                if (res == null) break // host unreachable: next host
                 if (res.code == 200 && res.text.isNotBlank()) {
                     decryptJson(res.text, res.headers["t"] ?: "")?.let { return it }
+                    // 200 but undecryptable: challenge body, try other scheme.
+                    continue
                 }
-            } catch (_: Exception) { /* try next host */ }
+                if (res.code == 403) continue // WAF block: try other scheme.
+                break // 404/5xx: the scheme is not the problem.
+            }
         }
         return null
     }
