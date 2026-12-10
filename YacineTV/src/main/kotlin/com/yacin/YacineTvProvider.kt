@@ -875,9 +875,6 @@ class YacineTvProvider : MainAPI() {
         // Lines join with <br><br>: the app renders plot via setTextHtml,
         // which collapses raw newlines.
         val plot = buildString {
-            data.competition?.takeIf { it.isNotBlank() }?.let { append("🏆 $it<br><br>") }
-            data.kickoff?.let { formatKickoff(it) }?.takeIf { it.isNotBlank() }
-                ?.let { append("🕐 $it<br><br>") }
             data.channel?.takeIf { it.isNotBlank() }?.let { append("📺 $it<br><br>") }
             data.commentary?.takeIf { it.isNotBlank() }?.let { append("🎙️ $it") }
         }.trim().takeIf { it.isNotBlank() }
@@ -924,33 +921,6 @@ class YacineTvProvider : MainAPI() {
                 "يوليو", "أغسطس", "سبتمبر", "أكتوبر", "نوفمبر", "ديسمبر",
             )
             "${kc.get(java.util.Calendar.DAY_OF_MONTH)} ${months[kc.get(java.util.Calendar.MONTH)]}، $time"
-        } catch (_: Exception) { "" }
-    }
-
-    /** Device-local kickoff: "19:45" today, "Tomorrow 20:00" or
-     * "22 Sep, 18:45". Blank when already started or unknown. */
-    private fun formatKickoff(epochSec: Long?): String {
-        if (epochSec == null || epochSec <= 0) return ""
-        val nowSec = System.currentTimeMillis() / 1000
-        if (epochSec <= nowSec) return ""
-        return try {
-            val tz = java.util.TimeZone.getDefault()
-            val dateFmt = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply { timeZone = tz }
-            val timeFmt = java.text.SimpleDateFormat("HH:mm", java.util.Locale.US).apply { timeZone = tz }
-            val time = timeFmt.format(java.util.Date(epochSec * 1000))
-            val kickDate = dateFmt.format(java.util.Date(epochSec * 1000))
-            val nowDate = dateFmt.format(java.util.Date(nowSec * 1000))
-            if (kickDate == nowDate) {
-                time
-            } else {
-                val cal = java.util.Calendar.getInstance(tz).apply {
-                    timeInMillis = nowSec * 1000
-                    add(java.util.Calendar.DAY_OF_YEAR, 1)
-                }
-                if (kickDate == dateFmt.format(cal.time)) "Tomorrow $time"
-                else java.text.SimpleDateFormat("dd MMM, HH:mm", java.util.Locale.US).apply { timeZone = tz }
-                    .format(java.util.Date(epochSec * 1000))
-            }
         } catch (_: Exception) { "" }
     }
 
