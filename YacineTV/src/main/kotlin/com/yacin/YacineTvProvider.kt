@@ -202,6 +202,9 @@ class YacineTvProvider : MainAPI() {
                 .url("https://firebaseremoteconfig.googleapis.com/v1/projects/$firebaseProjectNumber/namespaces/firebase:fetch")
                 .post(payload.toRequestBody("application/json".toMediaType()))
                 .header("Content-Type", "application/json")
+                // Explicit: Firebase 403s the fetch for non-okhttp UAs, and
+                // the OkHttp default UA is version-dependent.
+                .header("User-Agent", "okhttp/4.12.0")
                 .header("Accept", "application/json")
                 .header("X-Android-Package", androidPackage)
                 .header("X-Goog-Api-Key", firebaseApiKey)
@@ -267,13 +270,13 @@ class YacineTvProvider : MainAPI() {
         tryHosts(path)?.let { return it }
         // Every host failed: the origin most likely rotated. Ask Remote
         // Config again and retry once with the fresh origin instead of
-        // pinning the dead one for the rest of the 6h TTL.
-        val stale = discoveredHost
+        // pinning the dead one for the rest of the 6h TTL. Retry even when
+        // the origin is unchanged: the failure may be transient (paired
+        // TLS handshake timeouts), and returning null would empty the row.
         invalidateHost()
         discoverHost()?.let { discoveredHost = it }
         hostCheckedAt = System.currentTimeMillis()
-        val fresh = discoveredHost
-        if (fresh == null || fresh == stale) return null
+        if (discoveredHost == null) return null
         return tryHosts(path)
     }
 
@@ -307,20 +310,63 @@ class YacineTvProvider : MainAPI() {
         return null
     }
 
+    // Events/categories are slow decrypt round trips (measured 4-6s) but
+    // change rarely: cache them like the channel groups. Never cache an
+    // empty result — a failed call is retried after a short backoff
+    // instead of pinning an empty row for the whole TTL. Live/upcoming
+    // status is derived from epochs at render time, so a 2-minute events
+    // cache does not stale the badges.
+    @Volatile private var cachedEvents: List<YacineEvent>? = null
+    @Volatile private var cachedEventsAt: Long = 0L
+    @Volatile private var eventsFailedAt: Long = 0L
+    private val eventsTtlMs = 2 * 60_000L
+
+    @Volatile private var cachedCategories: List<YacineCategory>? = null
+    @Volatile private var cachedCategoriesAt: Long = 0L
+    @Volatile private var categoriesFailedAt: Long = 0L
+    private val categoriesTtlMs = 10 * 60_000L
+    private val cacheRetryBackoffMs = 60_000L
+
     private suspend fun getEvents(): List<YacineEvent> {
-        val json = getDecrypted("events") ?: return emptyList()
-        if (json.isBlank()) return emptyList()
-        return runCatching {
-            parseJson<YacineEventResponse>(json).data ?: emptyList()
-        }.getOrNull() ?: emptyList()
+        val now = System.currentTimeMillis()
+        cachedEvents?.takeIf { now - cachedEventsAt < eventsTtlMs }?.let { return it }
+        if (now - eventsFailedAt < cacheRetryBackoffMs) return emptyList()
+        val json = getDecrypted("events")
+        val events = if (json.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching {
+                parseJson<YacineEventResponse>(json).data ?: emptyList()
+            }.getOrNull().orEmpty()
+        }
+        if (events.isNotEmpty()) {
+            cachedEvents = events
+            cachedEventsAt = now
+        } else {
+            eventsFailedAt = now
+        }
+        return events
     }
 
     private suspend fun getCategories(): List<YacineCategory> {
-        val json = getDecrypted("categories") ?: return emptyList()
-        if (json.isBlank()) return emptyList()
-        return runCatching {
-            parseJson<YacineCategoryEnvelope>(json).data ?: emptyList()
-        }.getOrNull() ?: emptyList()
+        val now = System.currentTimeMillis()
+        cachedCategories?.takeIf { now - cachedCategoriesAt < categoriesTtlMs }?.let { return it }
+        if (now - categoriesFailedAt < cacheRetryBackoffMs) return emptyList()
+        val json = getDecrypted("categories")
+        val categories = if (json.isNullOrBlank()) {
+            emptyList()
+        } else {
+            runCatching {
+                parseJson<YacineCategoryEnvelope>(json).data ?: emptyList()
+            }.getOrNull().orEmpty()
+        }
+        if (categories.isNotEmpty()) {
+            cachedCategories = categories
+            cachedCategoriesAt = now
+        } else {
+            categoriesFailedAt = now
+        }
+        return categories
     }
 
     /** Visible channels first: hidden entries (is_hide=1) never
@@ -342,55 +388,110 @@ class YacineTvProvider : MainAPI() {
 
     @Volatile private var cachedChannelGroups: List<Pair<String, List<YacineChannel>>>? = null
     @Volatile private var cachedChannelGroupsAt: Long = 0L
+    @Volatile private var channelGroupsFailedAt: Long = 0L
     private val channelGroupsTtlMs = 10 * 60_000L
+
+    @Volatile private var cachedBeinChannels: List<YacineChannel>? = null
+    @Volatile private var cachedBeinChannelsAt: Long = 0L
+    @Volatile private var beinChannelsFailedAt: Long = 0L
+
+    /** All channels under a beIN tier, subcategories included. Sibling
+     *  fetches run concurrently; the returned order (own channels, then
+     *  each subcategory in API order) matches the old sequential walk. */
+    private suspend fun collectBeinChannels(cat: YacineCategory): List<YacineChannel> = coroutineScope {
+        val ownDeferred = async { getChannels(cat.id) }
+        val subsDeferred = async {
+            if (cat.childCount == null || cat.childCount != 0) getSubcategories(cat.id) else emptyList()
+        }
+        val own = ownDeferred.await()
+        val subGroups = subsDeferred.await()
+            .map { sub -> async { collectBeinChannels(sub) } }.awaitAll()
+        own + subGroups.flatten()
+    }
 
     /** Walk the category tree once and merge the four beIN SPORTS quality
      *  tiers into a single "beIN SPORTS" group (dedup by channel name), so
-     *  the home page shows one beIN category and one entry per channel. */
+     *  the home page shows one beIN category and one entry per channel.
+     *  The walk is parallel (sibling categories/subcategories fetch
+     *  concurrently — at seconds per API call the sequential walk took
+     *  ~35s cold); merging afterwards in API order preserves the
+     *  1080P-first dedup and group ordering. */
     private suspend fun collectChannelGroups(): List<Pair<String, List<YacineChannel>>> {
+        suspend fun walk(cat: YacineCategory, parentName: String?): List<Pair<String, List<YacineChannel>>> = coroutineScope {
+            val groupName = if (parentName.isNullOrBlank()) (cat.name ?: "") else "$parentName / ${cat.name}"
+            val ownDeferred = async { getChannels(cat.id) }
+            val subsDeferred = async {
+                if (cat.childCount == null || cat.childCount != 0) getSubcategories(cat.id) else emptyList()
+            }
+            val own = ownDeferred.await()
+            val subGroups = subsDeferred.await()
+                .map { sub -> async { walk(sub, cat.name) } }.awaitAll().flatten()
+            listOfNotNull(own.takeIf { it.isNotEmpty() }?.let { groupName to it }) + subGroups
+        }
+
+        val tops = getCategories()
+        val (beinLists, otherGroups) = coroutineScope {
+            val beinDeferred = async {
+                tops.filter { (it.name ?: "").startsWith("beIN SPORTS") }
+                    .map { cat -> async { collectBeinChannels(cat) } }.awaitAll()
+            }
+            val othersDeferred = async {
+                tops.filterNot { (it.name ?: "").startsWith("beIN SPORTS") }
+                    .map { cat -> async { walk(cat, null) } }.awaitAll()
+            }
+            beinDeferred.await() to othersDeferred.await().flatten()
+        }
         val beinMerged = mutableListOf<YacineChannel>()
         val beinSeen = mutableSetOf<String>()
-        val others = mutableListOf<Pair<String, List<YacineChannel>>>()
-
-        suspend fun walkBein(cat: YacineCategory) {
-            getChannels(cat.id).forEach { c ->
-                val key = norm(c.name ?: "")
-                if (key.isNotBlank() && beinSeen.add(key)) beinMerged.add(c)
-            }
-            if (cat.childCount == null || cat.childCount != 0) {
-                for (sub in getSubcategories(cat.id)) walkBein(sub)
-            }
-        }
-
-        suspend fun walk(cat: YacineCategory, parentName: String?) {
-            val groupName = if (parentName.isNullOrBlank()) (cat.name ?: "") else "$parentName / ${cat.name}"
-            val chs = getChannels(cat.id)
-            if (chs.isNotEmpty()) others.add(groupName to chs)
-            if (cat.childCount == null || cat.childCount != 0) {
-                for (sub in getSubcategories(cat.id)) walk(sub, cat.name)
-            }
-        }
-
-        for (cat in getCategories()) {
-            if ((cat.name ?: "").startsWith("beIN SPORTS")) {
-                walkBein(cat)
-            } else {
-                walk(cat, null)
-            }
+        beinLists.flatten().forEach { c ->
+            val key = norm(c.name ?: "")
+            if (key.isNotBlank() && beinSeen.add(key)) beinMerged.add(c)
         }
         val result = mutableListOf<Pair<String, List<YacineChannel>>>()
         if (beinMerged.isNotEmpty()) result.add("beIN SPORTS" to beinMerged)
-        result.addAll(others)
+        result.addAll(otherGroups)
         return result
     }
 
     private suspend fun getAllChannelGroups(): List<Pair<String, List<YacineChannel>>> {
         val now = System.currentTimeMillis()
         cachedChannelGroups?.takeIf { now - cachedChannelGroupsAt < channelGroupsTtlMs }?.let { return it }
+        if (now - channelGroupsFailedAt < cacheRetryBackoffMs) return emptyList()
         val groups = collectChannelGroups()
-        cachedChannelGroups = groups
-        cachedChannelGroupsAt = now
+        if (groups.isNotEmpty()) {
+            cachedChannelGroups = groups
+            cachedChannelGroupsAt = now
+        } else {
+            channelGroupsFailedAt = now
+        }
         return groups
+    }
+
+    /** beIN SPORTS channels only (the four quality tiers merged, dedup by
+     *  name, 1080P first) — what the home row needs, without walking the
+     *  whole category tree. Same cache rules as the full groups: never
+     *  cache an empty result, retry after a short backoff. */
+    private suspend fun getBeinChannels(): List<YacineChannel> {
+        val now = System.currentTimeMillis()
+        cachedBeinChannels?.takeIf { now - cachedBeinChannelsAt < channelGroupsTtlMs }?.let { return it }
+        if (now - beinChannelsFailedAt < cacheRetryBackoffMs) return emptyList()
+        val tops = getCategories().filter { (it.name ?: "").startsWith("beIN SPORTS") }
+        val byTop = coroutineScope {
+            tops.map { cat -> async { collectBeinChannels(cat) } }.awaitAll()
+        }
+        val merged = mutableListOf<YacineChannel>()
+        val seen = mutableSetOf<String>()
+        byTop.flatten().forEach { c ->
+            val key = norm(c.name ?: "")
+            if (key.isNotBlank() && seen.add(key)) merged.add(c)
+        }
+        if (merged.isNotEmpty()) {
+            cachedBeinChannels = merged
+            cachedBeinChannelsAt = now
+        } else {
+            beinChannelsFailedAt = now
+        }
+        return merged
     }
 
     private suspend fun getChannelStreams(channelId: String): List<YacineStream> {
@@ -410,7 +511,9 @@ class YacineTvProvider : MainAPI() {
         }.getOrNull() ?: emptyList()
     }
 
-    private fun norm(s: String) = s.trim().lowercase().replace(Regex("""\s+"""), " ")
+    private val whitespaceRegex = Regex("""\s+""")
+
+    private fun norm(s: String) = s.trim().lowercase().replace(whitespaceRegex, " ")
 
     /** Dedup key for stream URLs: tokenized masters (?t=&e=) refresh
      * every fetch, so exact-string compare treats the same stream as
@@ -568,7 +671,14 @@ class YacineTvProvider : MainAPI() {
             return newHomePageResponse(emptyList(), false)
         }
         val nowSec = System.currentTimeMillis() / 1000
-        val links = getEvents()
+        // Events and the beIN row fetch concurrently: both are slow API
+        // round trips, and the response used to wait for them sequentially.
+        val (events, beinChannels) = coroutineScope {
+            val eventsDeferred = async { getEvents() }
+            val beinDeferred = async { runCatching { getBeinChannels() }.getOrDefault(emptyList()) }
+            eventsDeferred.await() to beinDeferred.await()
+        }
+        val links = events
             .filter { e -> !e.id.isNullOrBlank() }
             .sortedWith(
                 compareBy(
@@ -636,22 +746,17 @@ class YacineTvProvider : MainAPI() {
         }
         // Browsable beIN SPORTS channels only (one entry per channel name;
         // quality tiers merged, so tapping resolves all qualities). Horizontal
-        // thumbnails like Today's Matches.
-        runCatching {
-            getAllChannelGroups()
-                .firstOrNull { it.first == "beIN SPORTS" }
-                ?.let { (_, chs) ->
-                    val channelItems = chs.mapNotNull { ch ->
-                        val nm = ch.name?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                        val data = LinkData(kind = "channel", name = nm, logo = ch.logo).toJson()
-                        newLiveSearchResponse(nm, data, TvType.Live) {
-                            ch.logo?.takeIf { it.isNotBlank() }?.let { this.posterUrl = it }
-                        }
-                    }
-                    if (channelItems.isNotEmpty()) {
-                        homeLists.add(HomePageList("beIN SPORTS", channelItems, isHorizontalImages = true))
-                    }
-                }
+        // thumbnails like Today's Matches. Fetched concurrently with the
+        // events above; failures degrade to no row, as before.
+        val channelItems = beinChannels.mapNotNull { ch ->
+            val nm = ch.name?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val data = LinkData(kind = "channel", name = nm, logo = ch.logo).toJson()
+            newLiveSearchResponse(nm, data, TvType.Live) {
+                ch.logo?.takeIf { it.isNotBlank() }?.let { this.posterUrl = it }
+            }
+        }
+        if (channelItems.isNotEmpty()) {
+            homeLists.add(HomePageList("beIN SPORTS", channelItems, isHorizontalImages = true))
         }
         return newHomePageResponse(homeLists, false)
     }
@@ -756,7 +861,7 @@ class YacineTvProvider : MainAPI() {
     }
 
     override suspend fun load(url: String): LoadResponse {
-        val data = parseJson<LinkData>(url)
+        val data = runCatching { parseJson<LinkData>(url) }.getOrNull() ?: LinkData(name = "Live")
         if (data.kind == "channel") {
             val nm = data.name?.takeIf { it.isNotBlank() } ?: "Channel"
             return newLiveStreamLoadResponse(name = nm, url = url, dataUrl = url) {
@@ -1031,30 +1136,30 @@ class YacineTvProvider : MainAPI() {
         } catch (_: Exception) { null }
     }
 
+    private val bandwidthRegex = Regex("""BANDWIDTH=(\d+)""")
+
     /** Tokenized masters (?t=&e=) resolve to the best variant up-front:
      * players drop the query on relative refs, so the raw master URL
-     * alone yields dead subrequests. */
-    private suspend fun emitBestVariant(
-        channelName: String,
-        serverName: String,
+     * alone yields dead subrequests. Returns the validated variant URL
+     * or null; the caller emits it. Resolved in the parallel probe
+     * phase so the sequential emit loop never waits on two GETs per
+     * candidate. */
+    private suspend fun resolveBestVariant(
         masterUrl: String,
         headers: Map<String, String>,
-        referer: String,
-        uniqueLabel: (String, String) -> String,
-        callback: (ExtractorLink) -> Unit,
-    ): Boolean {
+    ): String? {
         return try {
             val qIndex = masterUrl.indexOf('?')
-            if (qIndex < 0) return false
+            if (qIndex < 0) return null
             val query = masterUrl.substring(qIndex)
             val base = masterUrl.substring(0, qIndex)
             val master = app.get(masterUrl, headers = headers, timeout = 8).text
-            if ("#EXTM3U" !in master || "#EXT-X-STREAM-INF" !in master) return false
+            if ("#EXTM3U" !in master || "#EXT-X-STREAM-INF" !in master) return null
             var bestUri: String? = null
             var bestBw = -1
             val lines = master.lines()
             for (i in lines.indices) {
-                val bw = Regex("""BANDWIDTH=(\d+)""").find(lines[i])
+                val bw = bandwidthRegex.find(lines[i])
                     ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: continue
                 val uri = lines.getOrNull(i + 1)?.trim()
                     ?.takeIf { it.isNotEmpty() && !it.startsWith("#") } ?: continue
@@ -1063,7 +1168,7 @@ class YacineTvProvider : MainAPI() {
                     bestUri = uri
                 }
             }
-            val rel = bestUri ?: return false
+            val rel = bestUri ?: return null
             val variantUrl = if ('?' in rel) {
                 if (rel.startsWith("http")) rel else join(base.substringBeforeLast("/"), rel)
             } else {
@@ -1072,17 +1177,9 @@ class YacineTvProvider : MainAPI() {
                 abs + query
             }
             val check = app.get(variantUrl, headers = headers, timeout = 8)
-            if (check.code != 200 || "#EXTM3U" !in check.text) return false
-            callback.invoke(
-                newExtractorLink(this.name, uniqueLabel("$channelName • $serverName", variantUrl), variantUrl) {
-                    this.headers = headers
-                    this.referer = referer
-                    this.quality = qualityFor("$channelName $serverName", variantUrl)
-                    this.type = ExtractorLinkType.M3U8
-                }
-            )
-            true
-        } catch (_: Exception) { false }
+            if (check.code != 200 || "#EXTM3U" !in check.text) return null
+            variantUrl
+        } catch (_: Exception) { null }
     }
 
     override suspend fun loadLinks(
@@ -1091,11 +1188,15 @@ class YacineTvProvider : MainAPI() {
         subtitleCallback: (SubtitleFile) -> Unit,
         callback: (ExtractorLink) -> Unit,
     ): Boolean {
-        val info = parseJson<LinkData>(data)
+        val info = runCatching { parseJson<LinkData>(data) }.getOrNull() ?: return false
         var found = false
         val seenUrls = mutableSetOf<String>()
         val seenEmitted = mutableSetOf<String>()
         val usedLabels = mutableSetOf<String>()
+        // Tokenized-master variant URLs, filled in by the parallel probe
+        // phase below; emit() reads them instead of resolving serially.
+        var bestVariants: Map<String, String> = emptyMap()
+        var webViewAttempted = false
 
         /** First emission keeps the plain "$channel • $server" label;
          * repeats with different URLs (backend names every quality
@@ -1148,15 +1249,29 @@ class YacineTvProvider : MainAPI() {
                 if (resolved) {
                     return true
                 }
-                if (sniffM3u8ViaWebView(channelName, serverName, iframe ?: raw, headers, referer, ::uniqueLabel, { tryEmit(it) })) {
-                    return true
+                // One WebView pass per loadLinks: at 30s each, sniffing every
+                // remaining embed candidate could stall the source list for
+                // minutes. Later embeds still get page-sniff + loadExtractor.
+                if (!webViewAttempted) {
+                    webViewAttempted = true
+                    if (sniffM3u8ViaWebView(channelName, serverName, iframe ?: raw, headers, referer, ::uniqueLabel, { tryEmit(it) })) {
+                        return true
+                    }
                 }
                 return false
             }
             if (".m3u8" in lower && "?" in raw) {
-                if (emitBestVariant(channelName, serverName, raw, headers, referer, ::uniqueLabel, { tryEmit(it) })) {
-                    return true
+                bestVariants[dedupKey(raw)]?.let { variantUrl ->
+                    return tryEmit(
+                        newExtractorLink(this.name, uniqueLabel("$channelName • $serverName", variantUrl), variantUrl) {
+                            this.headers = headers
+                            this.referer = referer
+                            this.quality = qualityFor("$channelName $serverName", variantUrl)
+                            this.type = ExtractorLinkType.M3U8
+                        }
+                    )
                 }
+                // No validated variant: fall through to the raw master URL.
             }
             return tryEmit(
                 newExtractorLink(this.name, uniqueLabel("$channelName • $serverName", raw), raw) {
@@ -1195,19 +1310,30 @@ class YacineTvProvider : MainAPI() {
                 }
             }
         } else {
-            if (eid != null) {
-                getEventStreams(eid).forEach { candidates.add((tag ?: info.name) to it) }
-            }
-            // Fallback: the card's channel label across quality groups.
-            if (tag != null) {
-                val ids = resolveChannelIds(tag)
-                if (ids.isNotEmpty()) {
-                    coroutineScope {
-                        ids.map { cid -> async { getChannelStreams(cid) } }
-                            .awaitAll().flatten()
-                            .forEach { candidates.add(tag to it) }
+            // Event servers and the channel-label fallback (the card's
+            // channel label across quality groups) resolve concurrently;
+            // candidates merge event-first below, preserving the autoplay
+            // priority (event labels carry HD/SD/Low).
+            val (eventStreams, channelStreams) = coroutineScope {
+                val eventDeferred = async { eid?.let { getEventStreams(it) }.orEmpty() }
+                val channelDeferred = async {
+                    if (tag == null) {
+                        emptyList()
+                    } else {
+                        val ids = resolveChannelIds(tag)
+                        if (ids.isEmpty()) {
+                            emptyList()
+                        } else {
+                            ids.map { cid -> async { getChannelStreams(cid) } }
+                                .awaitAll().flatten()
+                        }
                     }
                 }
+                eventDeferred.await() to channelDeferred.await()
+            }
+            eventStreams.forEach { candidates.add((tag ?: info.name) to it) }
+            if (tag != null) {
+                channelStreams.forEach { candidates.add(tag to it) }
             }
         }
         val distinct = candidates.filter { (_, s) ->
@@ -1220,7 +1346,17 @@ class YacineTvProvider : MainAPI() {
             m3u8s.map { c ->
                 async {
                     val headers = streamHeaders(c.second)
-                    c to probePlaylist(c.second.url!!.trim(), headers)
+                    val rawUrl = c.second.url!!.trim()
+                    val lower = rawUrl.lowercase()
+                    // Tokenized masters: resolve the best variant here, in
+                    // parallel with the liveness probes, instead of two
+                    // GETs per candidate inside the sequential emit loop.
+                    val variant = if (".m3u8" in lower && "?" in rawUrl) {
+                        resolveBestVariant(rawUrl, headers)
+                    } else {
+                        null
+                    }
+                    Triple(c, probePlaylist(rawUrl, headers), variant)
                 }
             }.awaitAll()
         }
@@ -1229,9 +1365,12 @@ class YacineTvProvider : MainAPI() {
         // player auto-plays the first link, so emitting a known-dead
         // link spins Cronet into a 403 (ANRs in logcat) before the same
         // "No Links Found" toast. Unknown (timeout/5xx) stays fail-open.
-        val orderedDirects = probe.filter { (_, alive) -> alive != false }
-            .sortedBy { (c, _) -> m3u8s.indexOf(c) }
+        val orderedDirects = probe.filter { (_, alive, _) -> alive != false }
+            .sortedBy { (c, _, _) -> m3u8s.indexOf(c) }
             .map { it.first }
+        bestVariants = probe.mapNotNull { (c, _, variant) ->
+            variant?.let { dedupKey(c.second.url!!.trim()) to it }
+        }.toMap()
         (orderedDirects + rest).forEach { (label, s) ->
             if (emit(label, s)) found = true
         }
