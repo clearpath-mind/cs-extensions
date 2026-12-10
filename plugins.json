@@ -24,13 +24,13 @@
     {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/FreeSidePlus.cs3",
         "status": 1,
-        "version": 20,
+        "version": 21,
         "name": "FreeSidePlus",
         "internalName": "FreeSidePlus",
         "authors": [
             "clearpath-mind"
         ],
-        "fileSize": 49121,
+        "fileSize": 49376,
         "repositoryUrl": "https://github.com/clearpath-mind/cs-extensions",
         "language": "en",
         "tvTypes": [
@@ -38,7 +38,7 @@
         ],
         "iconUrl": "https://freesideplus.plus/wp-content/uploads/2026/06/FSP-LOGO.png",
         "apiVersion": 1,
-        "fileHash": "sha256-7c93e579e680b1808eae5ba21d60663944d209fe5dd87c59e7e31eec22e0c23f"
+        "fileHash": "sha256-c4cd33be55e6ebfaf26ec63e1df2cafb1414db4a5694cf6c1bb51a94388d298e"
     },
     {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/YacineTV.cs3",
