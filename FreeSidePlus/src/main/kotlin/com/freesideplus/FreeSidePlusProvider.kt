@@ -105,8 +105,11 @@ class FreeSidePlusProvider : MainAPI() {
 
     // The JSON API usually answers in well under a second, but the theme has
     // been slow in the past; cap every request so one stuck call cannot pin a
-    // load or search indefinitely.
-    private val apiTimeoutMs = 30_000L
+    // load or search indefinitely. NiceHttp timeouts are in SECONDS — the old
+    // 30_000L meant ~8 hours. Lists/media get the tighter cap; single-post
+    // payloads (episode JSON, full content HTML) get 30s.
+    private val apiTimeoutSec = 30L
+    private val apiListTimeoutSec = 15L
 
     // Editorial order: Latest, then the main shows.
     override val mainPage = mainPageOf(
@@ -180,7 +183,7 @@ class FreeSidePlusProvider : MainAPI() {
             ?.let { return it.episode }
         val episode = runCatching {
             parseJson<FspEpisode>(
-                app.get("$mainUrl/wp-json/fsp/v1/episode/$id", timeout = apiTimeoutMs).text
+                app.get("$mainUrl/wp-json/fsp/v1/episode/$id", timeout = apiTimeoutSec).text
             ).takeIf { it.title?.isNotBlank() == true }
         }.getOrNull() ?: return null
         episodeCache[id] = CachedEpisode(now, episode)
@@ -283,7 +286,7 @@ class FreeSidePlusProvider : MainAPI() {
                 parseJson<List<WpCategory>>(
                     app.get(
                         "$apiBase/categories?per_page=100&_fields=id,name",
-                        timeout = apiTimeoutMs,
+                        timeout = apiListTimeoutSec,
                     ).text
                 ).mapNotNull { cat ->
                     val n = cat.name?.trim()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -356,7 +359,7 @@ class FreeSidePlusProvider : MainAPI() {
             val url = "$apiBase/media?include=${missing.joinToString(",")}" +
                 "&per_page=100&_fields=id,source_url,media_details"
             parseJson<List<WpMedia>>(
-                app.get(url, timeout = apiTimeoutMs).text
+                app.get(url, timeout = apiListTimeoutSec).text
             ).mapNotNull { media ->
                 val thumb = posterUrl(media, vertical) ?: return@mapNotNull null
                 media.id to thumb
@@ -381,13 +384,20 @@ class FreeSidePlusProvider : MainAPI() {
     }
 
     private suspend fun fetchPosts(url: String): Pair<List<WpPost>, Boolean> {
-        val res = app.get(url, timeout = apiTimeoutMs)
+        // A network/timeout failure must not throw through getMainPage/search:
+        // an empty row/list is recoverable, a thrown error is not. The
+        // recommendation callers already runCatching around this.
+        val res = runCatching { app.get(url, timeout = apiListTimeoutSec) }.getOrNull()
+            ?: return emptyList<WpPost>() to false
         val posts = runCatching { parseJson<List<WpPost>>(res.text) }.getOrNull().orEmpty()
         val totalPages = (0 until res.headers.size)
             .firstOrNull { res.headers.name(it).equals("X-WP-TotalPages", ignoreCase = true) }
             ?.let { res.headers.value(it).toIntOrNull() }
         val page = pageRegex.find(url)?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 1
-        return posts to (totalPages == null || page < totalPages)
+        // Missing total-pages header on an empty page means the request failed
+        // (or ran past the end); claiming hasNext would paginate forever.
+        val hasNext = posts.isNotEmpty() && (totalPages == null || page < totalPages)
+        return posts to hasNext
     }
 
     private suspend fun postsToCards(
@@ -446,7 +456,7 @@ class FreeSidePlusProvider : MainAPI() {
         if (id <= 0) return null
         return runCatching {
             parseJson<WpPost>(
-                app.get("$apiBase/posts/$id?$fields", timeout = apiTimeoutMs).text
+                app.get("$apiBase/posts/$id?$fields", timeout = apiTimeoutSec).text
             ).takeIf { it.id > 0 }
         }.getOrNull()
     }
@@ -570,7 +580,9 @@ class FreeSidePlusProvider : MainAPI() {
             }.distinct()
             if (embeds.isNotEmpty()) {
                 val referer = normalizeEmbed(episode.url) ?: mainUrl
-                return emitEmbeds(embeds, referer, subtitleCallback, callback)
+                if (emitEmbeds(embeds, referer, subtitleCallback, callback)) return true
+                // Every extractor failed to resolve: fall through to the
+                // post-HTML scan below instead of giving up here.
             }
         }
         // Fallback for when the theme route is unavailable.
