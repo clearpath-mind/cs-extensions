@@ -29,6 +29,7 @@ object TwitchAuth {
     private const val KEY_REFRESH = "refresh_token"
     private const val KEY_LOGIN = "login"
     private const val KEY_CLIENT = "client_id"
+    private const val KEY_USERID = "user_id"
 
     // user_read is enough for followedLiveUsers; user_follows_edit matches
     // what the first-party mobile clients request for the same query.
@@ -39,6 +40,7 @@ object TwitchAuth {
     @Volatile private var refreshToken: String? = null
     @Volatile private var validatedFor: String? = null
     @Volatile private var tokenClientId: String? = null
+    @Volatile private var userIdValue: String? = null
 
     var loginName: String? = null
         private set
@@ -56,6 +58,7 @@ object TwitchAuth {
         refreshToken = p.getString(KEY_REFRESH, null)
         loginName = p.getString(KEY_LOGIN, null)
         tokenClientId = p.getString(KEY_CLIENT, null)
+        userIdValue = p.getString(KEY_USERID, null)
     }
 
     fun token(): String? = accessToken?.takeIf { it.isNotBlank() }
@@ -63,19 +66,35 @@ object TwitchAuth {
     /** Client-id the stored token was issued for (must match on authed calls). */
     fun clientId(): String? = tokenClientId?.takeIf { it.isNotBlank() }
 
+    fun userId(): String? = userIdValue?.takeIf { it.isNotBlank() }
+
+    fun storeUserId(id: String?) {
+        if (id.isNullOrBlank()) return
+        userIdValue = id
+        prefs?.edit()?.putString(KEY_USERID, id)?.apply()
+    }
+
     fun isLoggedIn(): Boolean = token() != null
 
-    private fun save(token: String, refresh: String?, login: String?, clientId: String? = null) {
+    private fun save(
+        token: String,
+        refresh: String?,
+        login: String?,
+        clientId: String? = null,
+        userId: String? = null,
+    ) {
         accessToken = token
         if (!refresh.isNullOrBlank()) refreshToken = refresh
         if (!login.isNullOrBlank()) loginName = login
         if (!clientId.isNullOrBlank()) tokenClientId = clientId
+        if (!userId.isNullOrBlank()) userIdValue = userId
         validatedFor = token
         prefs?.edit()
             ?.putString(KEY_TOKEN, token)
             ?.putString(KEY_REFRESH, refreshToken)
             ?.putString(KEY_LOGIN, loginName)
             ?.putString(KEY_CLIENT, tokenClientId)
+            ?.putString(KEY_USERID, userIdValue)
             ?.apply()
     }
 
@@ -85,6 +104,7 @@ object TwitchAuth {
         loginName = null
         validatedFor = null
         tokenClientId = null
+        userIdValue = null
         prefs?.edit()?.clear()?.apply()
     }
 
@@ -188,8 +208,10 @@ object TwitchAuth {
             val respLogin = resp.login ?: return null
             loginName = respLogin
             if (!resp.clientId.isNullOrBlank()) tokenClientId = resp.clientId
+            if (!resp.userId.isNullOrBlank()) userIdValue = resp.userId
             validatedFor = current
-            prefs?.edit()?.putString(KEY_LOGIN, respLogin)?.putString(KEY_CLIENT, tokenClientId)?.apply()
+            prefs?.edit()?.putString(KEY_LOGIN, respLogin)?.putString(KEY_CLIENT, tokenClientId)
+                ?.putString(KEY_USERID, userIdValue)?.apply()
             return current
         }
         val refresh = refreshToken?.takeIf { it.isNotBlank() } ?: run {
@@ -209,7 +231,7 @@ object TwitchAuth {
             clear()
             return null
         }
-        save(newToken, exchanged.refreshToken, login, checked.clientId ?: tokenClient)
+        save(newToken, exchanged.refreshToken, login, checked.clientId ?: tokenClient, checked.userId)
         return newToken
     }
 
@@ -267,7 +289,7 @@ object TwitchAuth {
                     onDone(false, "Login rejected by Twitch. Try again.")
                     return
                 }
-                save(access, parsed.refreshToken, login, checked.clientId ?: TwitchGql.LOGIN_CLIENT_ID)
+                save(access, parsed.refreshToken, login, checked.clientId ?: TwitchGql.LOGIN_CLIENT_ID, checked.userId)
                 onDone(true, "Logged in as @$login")
                 return
             }
@@ -296,7 +318,7 @@ object TwitchAuth {
         if (token.isBlank()) return null
         val checked = validateFull(token) ?: return null
         val login = checked.login ?: return null
-        save(token, null, login, checked.clientId?.takeIf { it.isNotBlank() } ?: TwitchGql.CLIENT_ID)
+        save(token, null, login, checked.clientId?.takeIf { it.isNotBlank() } ?: TwitchGql.CLIENT_ID, checked.userId)
         return login
     }
 

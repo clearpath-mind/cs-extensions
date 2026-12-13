@@ -114,7 +114,7 @@ class TwitchProvider : MainAPI() {
         section: String,
         after: String?,
     ): TwitchGql.StreamPage? = when (section) {
-        sectionFollowed -> TwitchGql.followedStreams(pageSize, after)
+        sectionFollowed -> TwitchGql.followedPage(pageSize, after)
         else -> TwitchGql.topStreams(pageSize, after)
     }
 

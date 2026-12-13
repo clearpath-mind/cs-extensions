@@ -286,6 +286,34 @@ object TwitchGql {
         @JsonProperty("errors") val errors: List<GqlError>? = null,
     )
 
+    // Helix streams/followed (the device-login client is Helix-only:
+    // gql.twitch.tv rejects its Client-Id as invalid).
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class HelixStream(
+        @JsonProperty("id") val id: String? = null,
+        @JsonProperty("user_id") val userId: String? = null,
+        @JsonProperty("user_login") val userLogin: String? = null,
+        @JsonProperty("user_name") val userName: String? = null,
+        @JsonProperty("game_id") val gameId: String? = null,
+        @JsonProperty("game_name") val gameName: String? = null,
+        @JsonProperty("title") val title: String? = null,
+        @JsonProperty("viewer_count") val viewerCount: Int? = null,
+        @JsonProperty("started_at") val startedAt: String? = null,
+        @JsonProperty("thumbnail_url") val thumbnailUrl: String? = null,
+        @JsonProperty("tags") val tags: List<String>? = null,
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class HelixPagination(
+        @JsonProperty("cursor") val cursor: String? = null,
+    )
+
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    data class HelixStreamsResponse(
+        @JsonProperty("data") val data: List<HelixStream>? = null,
+        @JsonProperty("pagination") val pagination: HelixPagination? = null,
+    )
+
     // ---- Queries ------------------------------------------------------------
 
     private const val STREAM_FIELDS = """
@@ -557,7 +585,7 @@ object TwitchGql {
         return resp.data?.users?.firstOrNull()
     }
 
-    suspend fun followedStreams(first: Int = 20, after: String? = null): StreamPage? {
+    suspend fun followedStreamsGql(first: Int = 20, after: String? = null): StreamPage? {
         if (TwitchAuth.token().isNullOrBlank()) return null
         val text = postText(
             "UserFollowedStreams", FOLLOWED_STREAMS_QUERY,
@@ -589,6 +617,86 @@ object TwitchGql {
             hasNext = conn.pageInfo?.hasNextPage == true,
             nextCursor = edges.lastOrNull()?.cursor,
         )
+    }
+
+    /**
+     * Followed live streams via Helix (`streams/followed`), the API that
+     * accepts the device-login client/token pair (Bearer + its Client-Id).
+     */
+    suspend fun helixFollowedStreams(first: Int = 20, after: String? = null): StreamPage? =
+        withContext(Dispatchers.IO) {
+            val token = TwitchAuth.token() ?: return@withContext null
+            val clientIdVal = TwitchAuth.clientId()?.takeIf { it.isNotBlank() } ?: LOGIN_CLIENT_ID
+            var uid = TwitchAuth.userId()
+            if (uid.isNullOrBlank()) {
+                val login = TwitchAuth.loginName?.takeIf { it.isNotBlank() } ?: return@withContext null
+                uid = usersStream(login)?.id?.takeIf { it.isNotBlank() } ?: return@withContext null
+                TwitchAuth.storeUserId(uid)
+            }
+            try {
+                val url = buildString {
+                    append("https://api.twitch.tv/helix/streams/followed")
+                    append("?user_id=${java.net.URLEncoder.encode(uid, "UTF-8")}")
+                    append("&first=$first")
+                    if (!after.isNullOrBlank()) {
+                        append("&after=${java.net.URLEncoder.encode(after, "UTF-8")}")
+                    }
+                }
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Client-Id", clientIdVal)
+                    .header("Authorization", "Bearer $token")
+                    .get()
+                    .build()
+                client.newCall(request).execute().use { res ->
+                    if (!res.isSuccessful) return@withContext null
+                    val text = res.body?.string().orEmpty()
+                    if (text.isBlank()) return@withContext null
+                    val resp = runCatching { parseJson<HelixStreamsResponse>(text) }.getOrNull()
+                        ?: return@withContext null
+                    val cursor = resp.pagination?.cursor
+                    StreamPage(
+                        entries = resp.data.orEmpty().mapNotNull { hs ->
+                            val hsLogin = hs.userLogin?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                            StreamEntry(
+                                login = hsLogin,
+                                displayName = hs.userName?.takeIf { it.isNotBlank() } ?: hsLogin,
+                                title = hs.title,
+                                gameName = hs.gameName,
+                                viewers = hs.viewerCount,
+                                previewUrl = hs.thumbnailUrl,
+                                profileUrl = null,
+                                tags = hs.tags.orEmpty(),
+                                startedAt = hs.startedAt,
+                            )
+                        },
+                        hasNext = !cursor.isNullOrBlank(),
+                        nextCursor = cursor,
+                    )
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
+
+    /**
+     * Followed page using whichever API matches the token's issuing client:
+     * Helix for the device-login client, GQL for a pasted kd1unb token,
+     * each falling back to the other.
+     */
+    suspend fun followedPage(first: Int = 20, after: String? = null): StreamPage? {
+        val helixFirst = TwitchAuth.clientId() == LOGIN_CLIENT_ID
+        val primary = if (helixFirst) {
+            helixFollowedStreams(first, after)
+        } else {
+            followedStreamsGql(first, after)
+        }
+        if (primary != null) return primary
+        return if (helixFirst) {
+            followedStreamsGql(first, after)
+        } else {
+            helixFollowedStreams(first, after)
+        }
     }
 
     suspend fun userVideos(login: String, first: Int = 12): List<VideoEntry> {
@@ -635,14 +743,20 @@ object TwitchGql {
         return resp.data?.token
     }
 
-    /** Live token, retrying anonymously when the authed token is forbidden. */
+    /**
+     * Live token. An authed attempt is only paired correctly when the token
+     * was issued for CLIENT_ID (gql.twitch.tv rejects the Helix login
+     * client); any authed failure falls back to an anonymous token.
+     */
     suspend fun liveToken(login: String): PlaybackToken? {
-        val authed = !TwitchAuth.token().isNullOrBlank()
-        val token = streamToken(login, includeAuth = authed) ?: return null
-        if (authed && token.value?.contains("\"forbidden\":true") == true) {
-            return streamToken(login, includeAuth = false) ?: token
+        val authed = !TwitchAuth.token().isNullOrBlank() && TwitchAuth.clientId() == CLIENT_ID
+        if (authed) {
+            val token = streamToken(login, includeAuth = true)
+            if (token != null && token.value?.contains("\"forbidden\":true") != true) {
+                return token
+            }
         }
-        return token
+        return streamToken(login, includeAuth = false)
     }
 
     private suspend fun videoToken(id: String, includeAuth: Boolean): PlaybackToken? {
@@ -657,12 +771,14 @@ object TwitchGql {
     }
 
     suspend fun vodToken(id: String): PlaybackToken? {
-        val authed = !TwitchAuth.token().isNullOrBlank()
-        val token = videoToken(id, includeAuth = authed) ?: return null
-        if (authed && token.value?.contains("\"forbidden\":true") == true) {
-            return videoToken(id, includeAuth = false) ?: token
+        val authed = !TwitchAuth.token().isNullOrBlank() && TwitchAuth.clientId() == CLIENT_ID
+        if (authed) {
+            val token = videoToken(id, includeAuth = true)
+            if (token != null && token.value?.contains("\"forbidden\":true") != true) {
+                return token
+            }
         }
-        return token
+        return videoToken(id, includeAuth = false)
     }
 
     /** `https://static-cdn.jtvnw.net/previews-ttv/live_user_x-{width}x{height}.jpg` → real size. */
