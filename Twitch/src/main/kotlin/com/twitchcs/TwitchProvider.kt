@@ -1,6 +1,8 @@
 package com.twitchcs
 
 import com.fasterxml.jackson.annotation.JsonProperty
+import com.lagradost.cloudstream3.Actor
+import com.lagradost.cloudstream3.ActorData
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.LoadResponse
@@ -83,7 +85,8 @@ class TwitchProvider : MainAPI() {
             profile = profileUrl,
             tags = tags.takeIf { it.isNotEmpty() },
         ).toJson()
-        return newLiveSearchResponse(displayName, data, TvType.Live) {
+        // Card title is the broadcast title; falls back to the channel name.
+        return newLiveSearchResponse(title?.takeIf { it.isNotBlank() } ?: displayName, data, TvType.Live) {
             this.posterUrl = TwitchGql.thumb(previewUrl)
         }
     }
@@ -96,6 +99,7 @@ class TwitchProvider : MainAPI() {
             title = title,
             game = gameName,
             preview = previewUrl,
+            profile = ownerProfile,
             videoId = id,
             durationSec = lengthSeconds,
             views = viewCount,
@@ -255,6 +259,13 @@ class TwitchProvider : MainAPI() {
                 game?.takeIf { it.isNotBlank() }?.let { add(it) }
                 addAll(tags)
             }.distinct()
+            this.actors = listOf(
+                ActorData(
+                    Actor(displayName, profile),
+                    roleString = game?.takeIf { it.isNotBlank() }
+                        ?: if (isLive) "Live now" else "Offline",
+                )
+            )
             this.recommendations = recommendations.takeIf { it.isNotEmpty() }
         }
     }
@@ -267,6 +278,7 @@ class TwitchProvider : MainAPI() {
         val game = entry?.gameName ?: data.game
         val ownerLogin = entry?.ownerLogin ?: data.ownerLogin ?: data.login
         val ownerName = entry?.ownerName ?: data.ownerName ?: data.displayName
+        val ownerProfile = entry?.ownerProfile ?: data.profile
         val preview = entry?.previewUrl ?: data.preview
         val durationSec = entry?.lengthSeconds ?: data.durationSec
         val views = entry?.viewCount ?: data.views
@@ -291,6 +303,7 @@ class TwitchProvider : MainAPI() {
             title = title,
             game = game,
             preview = preview,
+            profile = ownerProfile,
             videoId = videoId,
             durationSec = durationSec,
             views = views,
@@ -313,6 +326,14 @@ class TwitchProvider : MainAPI() {
                 game?.takeIf { it.isNotBlank() }?.let { add(it) }
                 ownerName?.takeIf { it.isNotBlank() }?.let { add(it) }
             }.distinct().takeIf { it.isNotEmpty() }
+            this.actors = ownerName?.takeIf { it.isNotBlank() }?.let { name ->
+                listOf(
+                    ActorData(
+                        Actor(name, ownerProfile),
+                        roleString = game?.takeIf { it.isNotBlank() } ?: "Channel",
+                    )
+                )
+            }
             this.recommendations = recommendations.takeIf { it.isNotEmpty() }
         }
     }

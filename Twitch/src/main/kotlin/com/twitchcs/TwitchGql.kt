@@ -512,6 +512,7 @@ object TwitchGql {
         val gameName: String?,
         val ownerLogin: String?,
         val ownerName: String?,
+        val ownerProfile: String? = null,
     )
 
     private fun StreamNode.toEntry(): StreamEntry? {
@@ -543,6 +544,7 @@ object TwitchGql {
             gameName = game?.displayName,
             ownerLogin = owner?.login,
             ownerName = owner?.displayName,
+            ownerProfile = owner?.profileImageURL,
         )
     }
 
