@@ -38,11 +38,11 @@ fun showTwitchSettings(context: Context) {
     }
     layout.addView(status)
 
-    val hint = TextView(context).apply {
+    val hintText = TextView(context).apply {
         textSize = 13f
         setPadding(0, (12 * resources.displayMetrics.density).toInt(), 0, 0)
     }
-    layout.addView(hint)
+    layout.addView(hintText)
 
     val loginButton = Button(context).apply { text = "Login with Twitch" }
     layout.addView(loginButton)
@@ -50,9 +50,9 @@ fun showTwitchSettings(context: Context) {
     val tokenInput = EditText(context).apply {
         hint = "Or paste an OAuth token"
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
-        singleLine = true
+        setSingleLine(true)
     }
-    tokenInput.setPadding(0, (12 * resources.displayMetrics.density).toInt(), 0, 0)
+    tokenInput.setPadding(0, (12 * context.resources.displayMetrics.density).toInt(), 0, 0)
     layout.addView(tokenInput)
 
     val saveTokenButton = Button(context).apply { text = "Save token" }
@@ -72,18 +72,18 @@ fun showTwitchSettings(context: Context) {
 
     loginButton.setOnClickListener {
         loginButton.isEnabled = false
-        hint.text = "Requesting a login code…"
+        hintText.text = "Requesting a login code…"
         scope.launch {
             TwitchAuth.startDeviceLogin(
                 onCode = { userCode, uri ->
-                    withContext(Dispatchers.Main) {
-                        hint.text = "Open this link on any device and enter the code:\n$uri\n\nCode: $userCode"
+                    scope.launch(Dispatchers.Main) {
+                        hintText.text = "Open this link on any device and enter the code:\n$uri\n\nCode: $userCode"
                     }
                 },
                 onDone = { ok, message ->
-                    withContext(Dispatchers.Main) {
+                    scope.launch(Dispatchers.Main) {
                         loginButton.isEnabled = true
-                        hint.text = message
+                        hintText.text = message
                         refresh()
                         if (ok) {
                             Toast.makeText(context, "Twitch login complete", Toast.LENGTH_SHORT).show()
@@ -97,20 +97,20 @@ fun showTwitchSettings(context: Context) {
     saveTokenButton.setOnClickListener {
         val raw = tokenInput.text?.toString().orEmpty()
         if (raw.isBlank()) {
-            hint.text = "Paste a token first."
+            hintText.text = "Paste a token first."
             return@setOnClickListener
         }
         saveTokenButton.isEnabled = false
-        hint.text = "Validating token…"
+        hintText.text = "Validating token…"
         scope.launch {
             val login = runCatching { TwitchAuth.loginWithToken(raw) }.getOrNull()
             withContext(Dispatchers.Main) {
                 saveTokenButton.isEnabled = true
                 if (login != null) {
-                    hint.text = "Logged in as @$login"
+                    hintText.text = "Logged in as @$login"
                     tokenInput.text?.clear()
                 } else {
-                    hint.text = "That token was rejected by Twitch."
+                    hintText.text = "That token was rejected by Twitch."
                 }
                 refresh()
             }
@@ -123,7 +123,7 @@ fun showTwitchSettings(context: Context) {
             runCatching { TwitchAuth.logout() }
             withContext(Dispatchers.Main) {
                 logoutButton.isEnabled = true
-                hint.text = "Logged out."
+                hintText.text = "Logged out."
                 refresh()
             }
         }
