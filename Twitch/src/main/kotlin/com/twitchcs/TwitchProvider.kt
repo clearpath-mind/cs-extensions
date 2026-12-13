@@ -87,7 +87,7 @@ class TwitchProvider : MainAPI() {
         ).toJson()
         // Card title is the broadcast title; falls back to the channel name.
         return newLiveSearchResponse(title?.takeIf { it.isNotBlank() } ?: displayName, data, TvType.Live) {
-            this.posterUrl = TwitchGql.thumb(previewUrl)
+            this.posterUrl = TwitchGql.liveThumb(previewUrl)
         }
     }
 
@@ -228,9 +228,7 @@ class TwitchProvider : MainAPI() {
         val plot = buildString {
             title?.takeIf { it.isNotBlank() }?.let { append("📺 $it<br><br>") }
             game?.takeIf { it.isNotBlank() }?.let { append("🎮 $it<br><br>") }
-            viewers?.let { append("👁 ${formatCount(it)} watching now<br><br>") }
-            if (tags.isNotEmpty()) append("🏷 ${tags.joinToString(" · ")}<br><br>")
-            append("twitch.tv/$login")
+            viewers?.let { append("👁 ${formatCount(it)} watching now") }
         }.trim().takeIf { it.isNotBlank() }
         val cardData = LinkData(
             kind = "channel",
@@ -247,12 +245,12 @@ class TwitchProvider : MainAPI() {
             .filter { it.id.isNotBlank() }
             .map { it.toCard() }
         return newLiveStreamLoadResponse(
-            name = displayName,
+            name = title?.takeIf { it.isNotBlank() } ?: displayName,
             url = "https://www.twitch.tv/$login",
             dataUrl = cardData.toJson(),
         ) {
-            this.posterUrl = TwitchGql.thumb(preview) ?: profile
-            this.backgroundPosterUrl = TwitchGql.thumb(preview)
+            this.posterUrl = TwitchGql.liveThumb(preview) ?: profile
+            this.backgroundPosterUrl = TwitchGql.liveThumb(preview)
             this.plot = plot
             this.tags = buildList {
                 add(if (isLive) "Live" else "Offline")
@@ -293,8 +291,7 @@ class TwitchProvider : MainAPI() {
         val plot = buildString {
             game?.takeIf { it.isNotBlank() }?.let { append("🎮 $it<br><br>") }
             ownerName?.takeIf { it.isNotBlank() }?.let { append("📺 $it<br><br>") }
-            views?.let { append("👁 ${formatCount(it)} views<br><br>") }
-            append("twitch.tv/videos/$videoId")
+            views?.let { append("👁 ${formatCount(it)} views") }
         }.trim().takeIf { it.isNotBlank() }
         val cardData = LinkData(
             kind = "video",

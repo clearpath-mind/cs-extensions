@@ -817,4 +817,13 @@ object TwitchGql {
         if (url.isNullOrBlank()) return null
         return url.replace("{width}", width.toString()).replace("{height}", height.toString())
     }
+
+    /**
+     * Live preview with a per-minute cache-buster: the CDN path never
+     * changes while a stream is live, so the fixed URL stays in the image
+     * loader's disk cache forever. The query changes the cache key each
+     * minute (the CDN ignores it) while remaining stable within a minute.
+     */
+    fun liveThumb(url: String?): String? =
+        thumb(url)?.let { "$it?t=${System.currentTimeMillis() / 60_000L}" }
 }
