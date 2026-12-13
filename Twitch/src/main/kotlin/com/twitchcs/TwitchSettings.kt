@@ -28,9 +28,16 @@ fun showTwitchSettings(context: Context) {
         setPadding(pad, pad, pad, pad)
     }
 
-    fun statusText(): String =
-        TwitchAuth.loginName?.let { "Logged in as @$it" }
+    fun statusText(): String {
+        val base = TwitchAuth.loginName?.let { "Logged in as @$it" }
             ?: if (TwitchAuth.isLoggedIn()) "Logged in" else "Not logged in"
+        if (!TwitchAuth.isLoggedIn()) return base
+        return buildString {
+            append(base)
+            TwitchAuth.scopes()?.let { append("\nScopes: $it") }
+            TwitchAuth.followedStatus()?.let { append("\nFollowed: $it") }
+        }
+    }
 
     val status = TextView(context).apply {
         text = statusText()

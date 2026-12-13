@@ -312,6 +312,8 @@ object TwitchGql {
     data class HelixStreamsResponse(
         @JsonProperty("data") val data: List<HelixStream>? = null,
         @JsonProperty("pagination") val pagination: HelixPagination? = null,
+        @JsonProperty("error") val error: String? = null,
+        @JsonProperty("message") val message: String? = null,
     )
 
     // ---- Queries ------------------------------------------------------------
@@ -591,10 +593,20 @@ object TwitchGql {
             "UserFollowedStreams", FOLLOWED_STREAMS_QUERY,
             mapOf("first" to first, "after" to after),
             includeAuth = true,
-        ) ?: return null
+        ) ?: run {
+            TwitchAuth.noteFollowedStatus("GQL followed: request failed (no/invalid response)")
+            return null
+        }
         val resp = runCatching { parseJson<FollowedResponse>(text) }.getOrNull() ?: return null
-        if (isIntegrityError(resp.errors)) return null
-        val conn = resp.data?.user?.followedLiveUsers ?: return null
+        if (isIntegrityError(resp.errors)) {
+            TwitchAuth.noteFollowedStatus("GQL followed: failed integrity check")
+            return null
+        }
+        val conn = resp.data?.user?.followedLiveUsers ?: run {
+            val err = resp.errors?.firstOrNull()?.message
+            TwitchAuth.noteFollowedStatus("GQL followed: no user${err?.let { " - $it" }.orEmpty()}")
+            return null
+        }
         val edges = conn.edges.orEmpty()
         val entries = edges.mapNotNull { edge ->
             val node = edge.node ?: return@mapNotNull null
@@ -612,6 +624,7 @@ object TwitchGql {
                 startedAt = stream?.createdAt,
             )
         }
+        TwitchAuth.noteFollowedStatus("GQL followed: OK, ${entries.size} live")
         return StreamPage(
             entries = entries,
             hasNext = conn.pageInfo?.hasNextPage == true,
@@ -649,13 +662,26 @@ object TwitchGql {
                     .get()
                     .build()
                 client.newCall(request).execute().use { res ->
-                    if (!res.isSuccessful) return@withContext null
                     val text = res.body?.string().orEmpty()
-                    if (text.isBlank()) return@withContext null
+                    if (!res.isSuccessful) {
+                        val err = runCatching { parseJson<HelixStreamsResponse>(text) }.getOrNull()
+                        val detail = err?.message ?: err?.error
+                        TwitchAuth.noteFollowedStatus(
+                            "Helix followed: HTTP ${res.code}${detail?.let { " - $it" }.orEmpty()}"
+                        )
+                        return@withContext null
+                    }
+                    if (text.isBlank()) {
+                        TwitchAuth.noteFollowedStatus("Helix followed: empty response")
+                        return@withContext null
+                    }
                     val resp = runCatching { parseJson<HelixStreamsResponse>(text) }.getOrNull()
-                        ?: return@withContext null
+                        ?: run {
+                            TwitchAuth.noteFollowedStatus("Helix followed: unparseable response")
+                            return@withContext null
+                        }
                     val cursor = resp.pagination?.cursor
-                    StreamPage(
+                    val page = StreamPage(
                         entries = resp.data.orEmpty().mapNotNull { hs ->
                             val hsLogin = hs.userLogin?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
                             StreamEntry(
@@ -673,8 +699,11 @@ object TwitchGql {
                         hasNext = !cursor.isNullOrBlank(),
                         nextCursor = cursor,
                     )
+                    TwitchAuth.noteFollowedStatus("Helix followed: OK, ${page.entries.size} live")
+                    page
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                TwitchAuth.noteFollowedStatus("Helix followed: error ${e.javaClass.simpleName}")
                 null
             }
         }

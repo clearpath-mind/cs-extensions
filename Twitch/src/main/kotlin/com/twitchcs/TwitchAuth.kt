@@ -30,10 +30,13 @@ object TwitchAuth {
     private const val KEY_LOGIN = "login"
     private const val KEY_CLIENT = "client_id"
     private const val KEY_USERID = "user_id"
+    private const val KEY_SCOPES = "scopes"
+    private const val KEY_FOLLOWED_STATUS = "followed_status"
 
-    // user_read is enough for followedLiveUsers; user_follows_edit matches
-    // what the first-party mobile clients request for the same query.
-    private const val SCOPES = "user_read user_follows_edit"
+    // Helix streams/followed requires the modern colon scope; legacy
+    // Kraken-era names (user_follows_edit etc.) are accepted by the device
+    // endpoint but not reliably granted.
+    private const val SCOPES = "user:read:follows"
 
     @Volatile private var prefs: SharedPreferences? = null
     @Volatile private var accessToken: String? = null
@@ -41,6 +44,8 @@ object TwitchAuth {
     @Volatile private var validatedFor: String? = null
     @Volatile private var tokenClientId: String? = null
     @Volatile private var userIdValue: String? = null
+    @Volatile private var scopesValue: String? = null
+    @Volatile private var followedStatusValue: String? = null
 
     var loginName: String? = null
         private set
@@ -59,6 +64,8 @@ object TwitchAuth {
         loginName = p.getString(KEY_LOGIN, null)
         tokenClientId = p.getString(KEY_CLIENT, null)
         userIdValue = p.getString(KEY_USERID, null)
+        scopesValue = p.getString(KEY_SCOPES, null)
+        followedStatusValue = p.getString(KEY_FOLLOWED_STATUS, null)
     }
 
     fun token(): String? = accessToken?.takeIf { it.isNotBlank() }
@@ -74,6 +81,16 @@ object TwitchAuth {
         prefs?.edit()?.putString(KEY_USERID, id)?.apply()
     }
 
+    fun scopes(): String? = scopesValue?.takeIf { it.isNotBlank() }
+
+    /** Last followed-fetch outcome, shown in plugin settings for diagnosis. */
+    fun followedStatus(): String? = followedStatusValue
+
+    fun noteFollowedStatus(status: String?) {
+        followedStatusValue = status
+        prefs?.edit()?.putString(KEY_FOLLOWED_STATUS, status)?.apply()
+    }
+
     fun isLoggedIn(): Boolean = token() != null
 
     private fun save(
@@ -82,12 +99,14 @@ object TwitchAuth {
         login: String?,
         clientId: String? = null,
         userId: String? = null,
+        scopes: List<String>? = null,
     ) {
         accessToken = token
         if (!refresh.isNullOrBlank()) refreshToken = refresh
         if (!login.isNullOrBlank()) loginName = login
         if (!clientId.isNullOrBlank()) tokenClientId = clientId
         if (!userId.isNullOrBlank()) userIdValue = userId
+        if (!scopes.isNullOrEmpty()) scopesValue = scopes.joinToString(",")
         validatedFor = token
         prefs?.edit()
             ?.putString(KEY_TOKEN, token)
@@ -95,6 +114,7 @@ object TwitchAuth {
             ?.putString(KEY_LOGIN, loginName)
             ?.putString(KEY_CLIENT, tokenClientId)
             ?.putString(KEY_USERID, userIdValue)
+            ?.putString(KEY_SCOPES, scopesValue)
             ?.apply()
     }
 
@@ -105,6 +125,8 @@ object TwitchAuth {
         validatedFor = null
         tokenClientId = null
         userIdValue = null
+        scopesValue = null
+        followedStatusValue = null
         prefs?.edit()?.clear()?.apply()
     }
 
@@ -134,6 +156,7 @@ object TwitchAuth {
         @JsonProperty("user_id") val userId: String? = null,
         @JsonProperty("login") val login: String? = null,
         @JsonProperty("client_id") val clientId: String? = null,
+        @JsonProperty("scopes") val scopes: List<String>? = null,
     )
 
     // ---- HTTP helpers -------------------------------------------------------
@@ -209,9 +232,10 @@ object TwitchAuth {
             loginName = respLogin
             if (!resp.clientId.isNullOrBlank()) tokenClientId = resp.clientId
             if (!resp.userId.isNullOrBlank()) userIdValue = resp.userId
+            if (!resp.scopes.isNullOrEmpty()) scopesValue = resp.scopes.joinToString(",")
             validatedFor = current
             prefs?.edit()?.putString(KEY_LOGIN, respLogin)?.putString(KEY_CLIENT, tokenClientId)
-                ?.putString(KEY_USERID, userIdValue)?.apply()
+                ?.putString(KEY_USERID, userIdValue)?.putString(KEY_SCOPES, scopesValue)?.apply()
             return current
         }
         val refresh = refreshToken?.takeIf { it.isNotBlank() } ?: run {
@@ -231,7 +255,7 @@ object TwitchAuth {
             clear()
             return null
         }
-        save(newToken, exchanged.refreshToken, login, checked.clientId ?: tokenClient, checked.userId)
+        save(newToken, exchanged.refreshToken, login, checked.clientId ?: tokenClient, checked.userId, checked.scopes)
         return newToken
     }
 
@@ -289,7 +313,7 @@ object TwitchAuth {
                     onDone(false, "Login rejected by Twitch. Try again.")
                     return
                 }
-                save(access, parsed.refreshToken, login, checked.clientId ?: TwitchGql.LOGIN_CLIENT_ID, checked.userId)
+                save(access, parsed.refreshToken, login, checked.clientId ?: TwitchGql.LOGIN_CLIENT_ID, checked.userId, checked.scopes)
                 onDone(true, "Logged in as @$login")
                 return
             }
@@ -318,7 +342,7 @@ object TwitchAuth {
         if (token.isBlank()) return null
         val checked = validateFull(token) ?: return null
         val login = checked.login ?: return null
-        save(token, null, login, checked.clientId?.takeIf { it.isNotBlank() } ?: TwitchGql.CLIENT_ID, checked.userId)
+        save(token, null, login, checked.clientId?.takeIf { it.isNotBlank() } ?: TwitchGql.CLIENT_ID, checked.userId, checked.scopes)
         return login
     }
 
