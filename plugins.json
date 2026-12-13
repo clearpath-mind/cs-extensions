@@ -43,14 +43,14 @@
     {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/Twitch.cs3",
         "status": 1,
-        "version": 5,
+        "version": 6,
         "name": "Twitch",
         "internalName": "Twitch",
         "authors": [
             "clearpath-mind"
         ],
         "description": "Watch live streams and VODs from Twitch",
-        "fileSize": 100128,
+        "fileSize": 105080,
         "repositoryUrl": "https://github.com/clearpath-mind/cs-extensions",
         "language": "en",
         "tvTypes": [
@@ -59,7 +59,7 @@
         ],
         "iconUrl": "https://www.google.com/s2/favicons?domain=twitch.tv&sz=128",
         "apiVersion": 1,
-        "fileHash": "sha256-e75d95a28ffc7f6437800247a23eb4dc964034c064869430529a659e3d6ee28c"
+        "fileHash": "sha256-66b31a903e6865ec907d4d6e2b137b3f3c3235361349ed7701826748aab37f5f"
     },
     {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/YacineTV.cs3",
