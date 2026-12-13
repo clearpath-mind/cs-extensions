@@ -24,6 +24,12 @@ object TwitchGql {
     // Public client id shipped by Twitch's own web client; Xtra and other
     // third-party clients use the same public identifier.
     const val CLIENT_ID = "kd1unb4b3q4t58fwlpcbzcbnm76a8fp"
+
+    // Device-flow-enabled public client (the one Xtra ships for its Helix
+    // login): Twitch rejects CLIENT_ID at /oauth2/device with
+    // "invalid client" since Sep 2026, while this id returns device codes.
+    // Authed GQL calls must send the Client-Id the token was issued for.
+    const val LOGIN_CLIENT_ID = "ilfexgv3nnljz3isbm257gzwrzr7bi"
     const val BROWSER_UA =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
 
@@ -393,8 +399,17 @@ object TwitchGql {
     private fun deviceId(): String = UUID.randomUUID().toString().replace("-", "")
 
     private fun headers(includeAuth: Boolean): Map<String, String> {
+        // Twitch rejects requests whose Client-Id doesn't match the client
+        // the OAuth token was issued for, so authed calls use the stored
+        // token client-id (ilfexg... for device login, kd1unb... for a pasted
+        // Xtra gql_token2); anonymous calls keep CLIENT_ID.
+        val authedClientId = if (includeAuth) {
+            TwitchAuth.clientId()?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
         val out = mutableMapOf(
-            "Client-Id" to CLIENT_ID,
+            "Client-Id" to (authedClientId ?: CLIENT_ID),
             "X-Device-Id" to deviceId(),
             "Content-Type" to "application/json",
         )

@@ -28,6 +28,7 @@ object TwitchAuth {
     private const val KEY_TOKEN = "access_token"
     private const val KEY_REFRESH = "refresh_token"
     private const val KEY_LOGIN = "login"
+    private const val KEY_CLIENT = "client_id"
 
     // user_read is enough for followedLiveUsers; user_follows_edit matches
     // what the first-party mobile clients request for the same query.
@@ -37,6 +38,7 @@ object TwitchAuth {
     @Volatile private var accessToken: String? = null
     @Volatile private var refreshToken: String? = null
     @Volatile private var validatedFor: String? = null
+    @Volatile private var tokenClientId: String? = null
 
     var loginName: String? = null
         private set
@@ -53,21 +55,27 @@ object TwitchAuth {
         accessToken = p.getString(KEY_TOKEN, null)
         refreshToken = p.getString(KEY_REFRESH, null)
         loginName = p.getString(KEY_LOGIN, null)
+        tokenClientId = p.getString(KEY_CLIENT, null)
     }
 
     fun token(): String? = accessToken?.takeIf { it.isNotBlank() }
 
+    /** Client-id the stored token was issued for (must match on authed calls). */
+    fun clientId(): String? = tokenClientId?.takeIf { it.isNotBlank() }
+
     fun isLoggedIn(): Boolean = token() != null
 
-    private fun save(token: String, refresh: String?, login: String?) {
+    private fun save(token: String, refresh: String?, login: String?, clientId: String? = null) {
         accessToken = token
         if (!refresh.isNullOrBlank()) refreshToken = refresh
         if (!login.isNullOrBlank()) loginName = login
+        if (!clientId.isNullOrBlank()) tokenClientId = clientId
         validatedFor = token
         prefs?.edit()
             ?.putString(KEY_TOKEN, token)
             ?.putString(KEY_REFRESH, refreshToken)
             ?.putString(KEY_LOGIN, loginName)
+            ?.putString(KEY_CLIENT, tokenClientId)
             ?.apply()
     }
 
@@ -76,6 +84,7 @@ object TwitchAuth {
         refreshToken = null
         loginName = null
         validatedFor = null
+        tokenClientId = null
         prefs?.edit()?.clear()?.apply()
     }
 
@@ -97,6 +106,7 @@ object TwitchAuth {
         @JsonProperty("refresh_token") val refreshToken: String? = null,
         @JsonProperty("error") val error: String? = null,
         @JsonProperty("error_description") val errorDescription: String? = null,
+        @JsonProperty("message") val message: String? = null,
     )
 
     @JsonIgnoreProperties(ignoreUnknown = true)
@@ -131,8 +141,8 @@ object TwitchAuth {
         }
     }
 
-    /** Returns the validated login, or null when the token is rejected. */
-    suspend fun validate(token: String): String? = withContext(Dispatchers.IO) {
+    /** Full validate response (login + issuing client-id), or null when rejected. */
+    suspend fun validateFull(token: String): ValidationResponse? = withContext(Dispatchers.IO) {
         try {
             val request = Request.Builder()
                 .url("https://id.twitch.tv/oauth2/validate")
@@ -143,20 +153,23 @@ object TwitchAuth {
                 if (res.code == 401) return@withContext null
                 if (!res.isSuccessful) return@withContext null
                 val parsed = runCatching { parseJson<ValidationResponse>(res.body?.string().orEmpty()) }.getOrNull()
-                parsed?.login
+                parsed?.takeIf { !it.login.isNullOrBlank() }
             }
         } catch (_: Exception) {
             null
         }
     }
 
-    private suspend fun exchangeRefresh(refresh: String): TokenResponse? {
+    /** Returns the validated login, or null when the token is rejected. */
+    suspend fun validate(token: String): String? = validateFull(token)?.login
+
+    private suspend fun exchangeRefresh(refresh: String, clientId: String): TokenResponse? {
         val (code, body) = postForm(
             "https://id.twitch.tv/oauth2/token",
             mapOf(
                 "grant_type" to "refresh_token",
                 "refresh_token" to refresh,
-                "client_id" to TwitchGql.CLIENT_ID,
+                "client_id" to clientId,
             ),
         )
         if (code !in 200..299 || body.isBlank()) return null
@@ -171,28 +184,32 @@ object TwitchAuth {
     suspend fun validatedToken(): String? {
         val current = token() ?: return null
         if (validatedFor == current) return current
-        validate(current)?.let {
-            loginName = it
+        validateFull(current)?.let { resp ->
+            val respLogin = resp.login ?: return null
+            loginName = respLogin
+            if (!resp.clientId.isNullOrBlank()) tokenClientId = resp.clientId
             validatedFor = current
-            prefs?.edit()?.putString(KEY_LOGIN, it)?.apply()
+            prefs?.edit()?.putString(KEY_LOGIN, respLogin)?.putString(KEY_CLIENT, tokenClientId)?.apply()
             return current
         }
         val refresh = refreshToken?.takeIf { it.isNotBlank() } ?: run {
             clear()
             return null
         }
-        val exchanged = exchangeRefresh(refresh)
+        val tokenClient = clientId() ?: TwitchGql.LOGIN_CLIENT_ID
+        val exchanged = exchangeRefresh(refresh, tokenClient)
         val newToken = exchanged?.accessToken?.takeIf { it.isNotBlank() }
         if (newToken == null) {
             clear()
             return null
         }
-        val login = validate(newToken)
+        val checked = validateFull(newToken)
+        val login = checked?.login
         if (login == null) {
             clear()
             return null
         }
-        save(newToken, exchanged.refreshToken, login)
+        save(newToken, exchanged.refreshToken, login, checked.clientId ?: tokenClient)
         return newToken
     }
 
@@ -209,12 +226,14 @@ object TwitchAuth {
         val (code, body) = postForm(
             "https://id.twitch.tv/oauth2/device",
             mapOf(
-                "client_id" to TwitchGql.CLIENT_ID,
+                "client_id" to TwitchGql.LOGIN_CLIENT_ID,
                 "scopes" to SCOPES,
             ),
         )
         if (code !in 200..299 || body.isBlank()) {
-            onDone(false, "Could not start login (HTTP $code). Try again.")
+            val detail = runCatching { parseJson<TokenResponse>(body) }.getOrNull()
+                ?.let { it.errorDescription ?: it.message ?: it.error }
+            onDone(false, "Could not start login (HTTP $code${detail?.let { ": $it" }.orEmpty()}). Try again.")
             return
         }
         val device = runCatching { parseJson<DeviceCodeResponse>(body) }.getOrNull()
@@ -234,7 +253,7 @@ object TwitchAuth {
             val (tokenCode, tokenBody) = postForm(
                 "https://id.twitch.tv/oauth2/token",
                 mapOf(
-                    "client_id" to TwitchGql.CLIENT_ID,
+                    "client_id" to TwitchGql.LOGIN_CLIENT_ID,
                     "device_code" to deviceCode,
                     "grant_type" to "urn:ietf:params:oauth:grant-type:device_code",
                 ),
@@ -242,12 +261,13 @@ object TwitchAuth {
             val parsed = runCatching { parseJson<TokenResponse>(tokenBody) }.getOrNull()
             val access = parsed?.accessToken?.takeIf { it.isNotBlank() }
             if (access != null) {
-                val login = validate(access)
+                val checked = validateFull(access)
+                val login = checked?.login
                 if (login == null) {
                     onDone(false, "Login rejected by Twitch. Try again.")
                     return
                 }
-                save(access, parsed.refreshToken, login)
+                save(access, parsed.refreshToken, login, checked.clientId ?: TwitchGql.LOGIN_CLIENT_ID)
                 onDone(true, "Logged in as @$login")
                 return
             }
@@ -274,8 +294,9 @@ object TwitchAuth {
     suspend fun loginWithToken(rawToken: String): String? {
         val token = rawToken.trim().removePrefix("OAuth ").trim()
         if (token.isBlank()) return null
-        val login = validate(token) ?: return null
-        save(token, null, login)
+        val checked = validateFull(token) ?: return null
+        val login = checked.login ?: return null
+        save(token, null, login, checked.clientId?.takeIf { it.isNotBlank() } ?: TwitchGql.CLIENT_ID)
         return login
     }
 
@@ -286,7 +307,7 @@ object TwitchAuth {
                 postForm(
                     "https://id.twitch.tv/oauth2/revoke",
                     mapOf(
-                        "client_id" to TwitchGql.CLIENT_ID,
+                        "client_id" to (clientId() ?: TwitchGql.LOGIN_CLIENT_ID),
                         "token" to current,
                     ),
                 )
