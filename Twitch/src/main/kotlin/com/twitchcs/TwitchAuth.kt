@@ -36,7 +36,7 @@ object TwitchAuth {
     // Helix streams/followed requires the modern colon scope; legacy
     // Kraken-era names (user_follows_edit etc.) are accepted by the device
     // endpoint but not reliably granted.
-    private const val SCOPES = "user:read:follows"
+    const val SCOPES = "user:read:follows"
 
     @Volatile private var prefs: SharedPreferences? = null
     @Volatile private var accessToken: String? = null
