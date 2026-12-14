@@ -60,7 +60,12 @@ class OnlyjerkProvider : MainAPI() {
         val title = this.select("a").attr("title")
         val href = this.select("a").attr("href")
         if (title.isBlank() || href.isBlank()) return null
-        val posterUrl = this.select("a > span").attr("style").substringAfter("url(").substringBefore(")")
+        // Detail-page cards quote the URL (url('…')), home cards don't;
+        // strip surrounding quotes or the poster URL is invalid.
+        val posterUrl = this.select("a > span").attr("style")
+            .substringAfter("url(", "").substringBefore(")")
+            .trim().trim('\'', '"')
+            .takeIf { it.startsWith("http") }
 
         return newMovieSearchResponse(title, href, TvType.NSFW) {
             this.posterUrl = posterUrl
@@ -77,23 +82,16 @@ class OnlyjerkProvider : MainAPI() {
     override suspend fun load(url: String): LoadResponse {
         val document = app.get(url).document
 
+        // og:title carries a " - Onlyjerk" suffix on detail pages.
         val title = document.select("meta[property=og:title]").attr("content")
+            .replace(Regex("""\s*-\s*Onlyjerk\s*$""", RegexOption.IGNORE_CASE), "")
+            .trim()
         val poster = document.select("meta[property='og:image']").attr("content")
 
-        // og:description is identical generic site boilerplate on every
-        // page, so prefer the VideoObject ld+json description, then the
-        // player SEO paragraph; empty when the page has none. (The site
-        // publishes no runtime anywhere, so duration stays unset.)
-        val html = document.html()
-        val videoObjectIdx = html.indexOf("\"@type\":\"VideoObject\"")
-        val ldDescription = if (videoObjectIdx >= 0) {
-            Regex(""""description":\s*"([^"]*)"""").find(html, videoObjectIdx)
-                ?.groupValues?.getOrNull(1)
-        } else null
-        val plotText = ldDescription?.trim()?.takeIf { it.isNotBlank() }
-            ?: document.selectFirst(".player-seo-text p")?.text()?.trim()?.takeIf { it.isNotBlank() }
-            ?: document.selectFirst(".player-seo-text")?.text()?.trim()?.takeIf { it.isNotBlank() }
-            ?: ""
+        // No real per-video description exists on the site: og:description
+        // is generic boilerplate and the ld+json description just repeats
+        // the title. Keep plot empty. (No runtime is published either,
+        // so duration stays unset.)
 
         // Card modules on detail pages (related-by-tag + random tabs)
         // share the home card markup.
@@ -105,7 +103,7 @@ class OnlyjerkProvider : MainAPI() {
 
         return newMovieLoadResponse(title, url, TvType.NSFW, url) {
             this.posterUrl = poster
-            this.plot = plotText
+            this.plot = ""
             this.recommendations = recommendations
         }
     }
