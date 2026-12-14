@@ -9,5 +9,6 @@ class OnlyjerkPlugin : Plugin() {
     override fun load(context: Context) {
         registerMainAPI(OnlyjerkProvider())
         registerExtractorAPI(Luplaylu())
+        registerExtractorAPI(OnlyjerkVoe())
     }
 }
