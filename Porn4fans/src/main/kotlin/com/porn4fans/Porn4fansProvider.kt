@@ -109,14 +109,9 @@ class Porn4fansProvider : MainAPI() {
             ?.attr("content")?.toIntOrNull()?.let(::roundedMinutes)
             ?: iso8601Minutes(jsonObject?.duration)
 
-        // Description: meta description (richer than the ld+json one,
-        // which is often just the title), empty when the page has none.
-        val plotText = document.selectFirst("meta[name=description]")
-            ?.attr("content")?.trim()?.takeIf { it.isNotBlank() }
-            ?: document.select("meta[property=og:description]").attr("content")
-                .trim().takeIf { it.isNotBlank() }
-            ?: jsonObject?.description?.trim()?.takeIf { it.isNotBlank() }
-            ?: ""
+        // No real description on the site: the meta description is an
+        // auto-generated "<title> ft. <models>" template and the ld+json
+        // description is just the title. Keep plot empty.
 
         val recommendations = document.select("#list_videos_related_videos_items div.item")
             .mapNotNull { it.toSearchResult() }
@@ -128,7 +123,7 @@ class Porn4fansProvider : MainAPI() {
         // for fresh tokenized player URLs (tokens expire).
         return newMovieLoadResponse(title, url, TvType.NSFW, url) {
             this.posterUrl = jsonObject?.thumbnailUrl
-            this.plot = plotText
+            this.plot = ""
             this.duration = durationMinutes
             this.recommendations = recommendations
             this.posterHeaders = this@Porn4fansProvider.posterHeaders
