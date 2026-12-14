@@ -1,12 +1,11 @@
 // use an integer for version numbers
-version = 6
+version = 7
 
 android {
     namespace = "com.porn4fans"
 }
 
 cloudstream {
-    description = "Porn4fans - Onlyfans Content"
     language    = "en"
     authors     = listOf("clearpath-mind")
 
@@ -23,7 +22,7 @@ cloudstream {
     // You can find a list of avaliable types here:
     // https://recloudstream.github.io/cloudstream/html/app/com.lagradost.cloudstream3/-tv-type/index.html
     tvTypes = listOf("NSFW")
-    iconUrl = "https://www.porn4fans.com/favicon.ico"
+    iconUrl = "https://www.porn4fans.com/apple-touch-icon.png?v=1"
 }
 
 dependencies {
