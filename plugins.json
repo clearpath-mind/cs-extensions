@@ -40,13 +40,13 @@
     {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/Porn4fans.cs3",
         "status": 1,
-        "version": 8,
+        "version": 9,
         "name": "Porn4fans",
         "internalName": "Porn4fans",
         "authors": [
             "clearpath-mind"
         ],
-        "fileSize": 14936,
+        "fileSize": 16150,
         "repositoryUrl": "https://github.com/clearpath-mind/cs-extensions",
         "language": "en",
         "tvTypes": [
@@ -54,7 +54,7 @@
         ],
         "iconUrl": "https://www.porn4fans.com/apple-touch-icon.png?v=1",
         "apiVersion": 1,
-        "fileHash": "sha256-1232a15983ecdfdb5c7b15b61aa5adb2eb9f4d1a5629d7250208049a445d51e2"
+        "fileHash": "sha256-c80e97e6b89d57eecf4a695f13686f3073f11bf9d9d1c51e5d8fbbc8afe59ce1"
     },
     {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/YacineTV.cs3",
