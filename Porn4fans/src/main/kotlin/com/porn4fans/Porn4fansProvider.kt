@@ -121,17 +121,20 @@ class Porn4fansProvider : MainAPI() {
         val document = app.get(data).document
         val scripts = document.select("script").joinToString("\n") { it.data() }
 
+        // Link name is the source name; the player UI appends the
+        // quality string itself ("${name} ${quality}"), so putting
+        // "720p" in the name as well renders as "720p 720p".
         val streams = listOf(
-            Triple(usableStreamUrl(videoUrlRegex.find(scripts)?.groupValues?.getOrNull(1)), Qualities.P480, "480p"),
-            Triple(usableStreamUrl(videoAltUrlRegex.find(scripts)?.groupValues?.getOrNull(1)), Qualities.P720, "720p"),
-        ).filter { (url, _, _) -> url != null }
+            usableStreamUrl(videoUrlRegex.find(scripts)?.groupValues?.getOrNull(1)) to Qualities.P480,
+            usableStreamUrl(videoAltUrlRegex.find(scripts)?.groupValues?.getOrNull(1)) to Qualities.P720,
+        ).filter { (url, _) -> url != null }
 
         var found = false
-        for ((url, quality, label) in streams) {
+        for ((url, quality) in streams) {
             callback.invoke(
                 newExtractorLink(
                     this.name,
-                    label,
+                    this.name,
                     url!!,
                     ExtractorLinkType.VIDEO,
                 ) {
