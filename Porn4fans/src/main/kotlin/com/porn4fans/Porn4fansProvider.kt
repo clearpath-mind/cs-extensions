@@ -104,15 +104,47 @@ class Porn4fansProvider : MainAPI() {
             Actor(name, image)
         }.distinctBy { it.name }
 
+        // Duration: video:duration meta (seconds), ld+json ISO8601 as fallback.
+        val durationMinutes = document.selectFirst("meta[property=video:duration]")
+            ?.attr("content")?.toIntOrNull()?.let(::roundedMinutes)
+            ?: iso8601Minutes(jsonObject?.duration)
+
+        // Description: meta description (richer than the ld+json one,
+        // which is often just the title), empty when the page has none.
+        val plotText = document.selectFirst("meta[name=description]")
+            ?.attr("content")?.trim()?.takeIf { it.isNotBlank() }
+            ?: document.select("meta[property=og:description]").attr("content")
+                .trim().takeIf { it.isNotBlank() }
+            ?: jsonObject?.description?.trim()?.takeIf { it.isNotBlank() }
+            ?: ""
+
+        val recommendations = document.select("#list_videos_related_videos_items div.item")
+            .mapNotNull { it.toSearchResult() }
+            .filter { it.url != url }
+            .distinctBy { it.url }
+
         // data is the page URL, not the ld+json contentUrl: that URL has
         // no ?v-acctoken= and answers 403. loadLinks re-fetches the page
         // for fresh tokenized player URLs (tokens expire).
         return newMovieLoadResponse(title, url, TvType.NSFW, url) {
             this.posterUrl = jsonObject?.thumbnailUrl
-            this.plot = jsonObject?.description
+            this.plot = plotText
+            this.duration = durationMinutes
+            this.recommendations = recommendations
             this.posterHeaders = this@Porn4fansProvider.posterHeaders
             addActors(actors)
         }
+    }
+
+    private fun roundedMinutes(totalSeconds: Int): Int? =
+        ((totalSeconds + 30) / 60).takeIf { totalSeconds > 0 && it > 0 }
+
+    private fun iso8601Minutes(iso: String?): Int? {
+        val match = iso8601DurationRegex.matchEntire(iso?.trim().orEmpty()) ?: return null
+        val hours = match.groupValues.getOrNull(1)?.toIntOrNull() ?: 0
+        val minutes = match.groupValues.getOrNull(2)?.toIntOrNull() ?: 0
+        val seconds = match.groupValues.getOrNull(3)?.toIntOrNull() ?: 0
+        return roundedMinutes(hours * 3600 + minutes * 60 + seconds)
     }
 
     // Player config keys in the page's inline script, e.g.
@@ -120,6 +152,7 @@ class Porn4fansProvider : MainAPI() {
     //   video_alt_url: '…/13502_720p.mp4/?v-acctoken=…',
     //   video_alt_url2: 'https://www.porn4fans.com/login-required/' (1080p, locked)
     // The colon anchor keeps video_alt_url2 from matching video_alt_url.
+    private val iso8601DurationRegex = Regex("""PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?""")
     private val videoUrlRegex = Regex("""video_url:\s*'([^']+)'""")
     private val videoAltUrlRegex = Regex("""video_alt_url:\s*'([^']+)'""")
 
@@ -168,6 +201,7 @@ class Porn4fansProvider : MainAPI() {
         val name: String? = null,
         val thumbnailUrl: String? = null,
         val description: String? = null,
+        val duration: String? = null,
         val contentUrl: String? = null
     )
 }
