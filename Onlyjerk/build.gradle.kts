@@ -1,12 +1,11 @@
 // use an integer for version numbers
-version = 11
+version = 12
 
 android {
     namespace = "com.onlyjerk"
 }
 
 cloudstream {
-    description = "Onlyjerk"
     language    = "en"
     authors     = listOf("clearpath-mind")
 
