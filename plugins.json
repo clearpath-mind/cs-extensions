@@ -19,6 +19,46 @@
         "fileHash": "sha256-c4cd33be55e6ebfaf26ec63e1df2cafb1414db4a5694cf6c1bb51a94388d298e"
     },
     {
+        "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/Onlyjerk.cs3",
+        "status": 1,
+        "version": 11,
+        "name": "Onlyjerk",
+        "internalName": "Onlyjerk",
+        "authors": [
+            "clearpath-mind"
+        ],
+        "description": "Onlyjerk",
+        "fileSize": 12112,
+        "repositoryUrl": "https://github.com/clearpath-mind/cs-extensions",
+        "language": "en",
+        "tvTypes": [
+            "NSFW"
+        ],
+        "iconUrl": "https://onlyjerk.net/wp-content/uploads/2024/01/apple-icon-180x180-1.png",
+        "apiVersion": 1,
+        "fileHash": "sha256-ce0951db5efba40c11584c7b7dd04ec5ab5082356be0806d28f82344ee8d21d1"
+    },
+    {
+        "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/Porn4fans.cs3",
+        "status": 1,
+        "version": 6,
+        "name": "Porn4fans",
+        "internalName": "Porn4fans",
+        "authors": [
+            "clearpath-mind"
+        ],
+        "description": "Porn4fans - Onlyfans Content",
+        "fileSize": 15152,
+        "repositoryUrl": "https://github.com/clearpath-mind/cs-extensions",
+        "language": "en",
+        "tvTypes": [
+            "NSFW"
+        ],
+        "iconUrl": "https://www.porn4fans.com/favicon.ico",
+        "apiVersion": 1,
+        "fileHash": "sha256-37f39d1480816242e160fc912410d594cc8b517fd9379ff4c0010d9a9bc8cd4c"
+    },
+    {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/YacineTV.cs3",
         "status": 1,
         "version": 32,
