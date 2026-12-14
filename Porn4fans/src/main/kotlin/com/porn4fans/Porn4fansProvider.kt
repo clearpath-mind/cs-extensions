@@ -1,8 +1,10 @@
 package com.porn4fans
 
+import com.lagradost.cloudstream3.Actor
 import com.lagradost.cloudstream3.HomePageList
 import com.lagradost.cloudstream3.HomePageResponse
 import com.lagradost.cloudstream3.LoadResponse
+import com.lagradost.cloudstream3.LoadResponse.Companion.addActors
 import com.lagradost.cloudstream3.MainAPI
 import com.lagradost.cloudstream3.MainPageRequest
 import com.lagradost.cloudstream3.SearchResponse
@@ -89,6 +91,19 @@ class Porn4fansProvider : MainAPI() {
             ?: document.select("meta[property=og:title]").attr("content").takeIf { it.isNotBlank() }
             ?: "Porn4fans"
 
+        // Pornstar/model blocks under the player: name + avatar per model.
+        // Rendered by the app as the actors row on the details screen.
+        val actors = document.select("a.player-model-item").mapNotNull { item ->
+            val img = item.selectFirst("img")
+            val name = item.selectFirst(".player-model-name")?.text()?.trim()?.takeIf { it.isNotBlank() }
+                ?: img?.attr("alt")?.trim()?.takeIf { it.isNotBlank() }
+                ?: return@mapNotNull null
+            val image = img?.attr("src")?.trim()
+                ?.replace(" ", "%20")
+                ?.takeIf { it.startsWith("http") }
+            Actor(name, image)
+        }.distinctBy { it.name }
+
         // data is the page URL, not the ld+json contentUrl: that URL has
         // no ?v-acctoken= and answers 403. loadLinks re-fetches the page
         // for fresh tokenized player URLs (tokens expire).
@@ -96,6 +111,7 @@ class Porn4fansProvider : MainAPI() {
             this.posterUrl = jsonObject?.thumbnailUrl
             this.plot = jsonObject?.description
             this.posterHeaders = this@Porn4fansProvider.posterHeaders
+            addActors(actors)
         }
     }
 
