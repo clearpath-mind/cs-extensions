@@ -21,13 +21,13 @@
     {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/Onlyjerk.cs3",
         "status": 1,
-        "version": 14,
+        "version": 15,
         "name": "Onlyjerk",
         "internalName": "Onlyjerk",
         "authors": [
             "clearpath-mind"
         ],
-        "fileSize": 14134,
+        "fileSize": 13661,
         "repositoryUrl": "https://github.com/clearpath-mind/cs-extensions",
         "language": "en",
         "tvTypes": [
@@ -35,7 +35,7 @@
         ],
         "iconUrl": "https://onlyjerk.net/wp-content/uploads/2024/01/apple-icon-180x180-1.png",
         "apiVersion": 1,
-        "fileHash": "sha256-09627295dc4e08f2a263b8dd8332d17c7b6c7389d99e437aaf50a7f7c3f582e7"
+        "fileHash": "sha256-752b879058475e1837fad997c25b008d8a04c9b21b3228d293e21a2cd1fa1d4a"
     },
     {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/Porn4fans.cs3",
