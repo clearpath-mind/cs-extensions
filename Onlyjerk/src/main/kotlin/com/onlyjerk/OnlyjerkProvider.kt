@@ -79,11 +79,34 @@ class OnlyjerkProvider : MainAPI() {
 
         val title = document.select("meta[property=og:title]").attr("content")
         val poster = document.select("meta[property='og:image']").attr("content")
-        val description = document.select("meta[property=og:description]").attr("content")
+
+        // og:description is identical generic site boilerplate on every
+        // page, so prefer the VideoObject ld+json description, then the
+        // player SEO paragraph; empty when the page has none. (The site
+        // publishes no runtime anywhere, so duration stays unset.)
+        val html = document.html()
+        val videoObjectIdx = html.indexOf("\"@type\":\"VideoObject\"")
+        val ldDescription = if (videoObjectIdx >= 0) {
+            Regex(""""description":\s*"([^"]*)"""").find(html, videoObjectIdx)
+                ?.groupValues?.getOrNull(1)
+        } else null
+        val plotText = ldDescription?.trim()?.takeIf { it.isNotBlank() }
+            ?: document.selectFirst(".player-seo-text p")?.text()?.trim()?.takeIf { it.isNotBlank() }
+            ?: document.selectFirst(".player-seo-text")?.text()?.trim()?.takeIf { it.isNotBlank() }
+            ?: ""
+
+        // Card modules on detail pages (related-by-tag + random tabs)
+        // share the home card markup.
+        val recommendations = document.select("div.td-cpt-post")
+            .mapNotNull { it.toSearchResult() }
+            .filter { it.url != url }
+            .distinctBy { it.url }
+            .take(12)
 
         return newMovieLoadResponse(title, url, TvType.NSFW, url) {
             this.posterUrl = poster
-            this.plot = description
+            this.plot = plotText
+            this.recommendations = recommendations
         }
     }
 
