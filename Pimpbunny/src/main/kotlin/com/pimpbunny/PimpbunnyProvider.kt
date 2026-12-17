@@ -221,7 +221,8 @@ class PimpbunnyProvider : MainAPI() {
 
     override suspend fun search(query: String, page: Int): SearchResponseList {
         val q = java.net.URLEncoder.encode(query, "UTF-8").replace("+", "%20")
-        val searchUrl = if (page <= 1) "$mainUrl/search/$q/" else "$mainUrl/search/$q/$page/"
+        // Search paginates via ?videos_page=<n>; /<n>/ paths 404.
+        val searchUrl = if (page <= 1) "$mainUrl/search/$q/" else "$mainUrl/search/$q/?videos_page=$page"
         val document = fetchDocument(searchUrl)
         val results = document.select(".col").mapNotNull {
             it.toSearchResult(isModel = false)
