@@ -177,6 +177,15 @@ class PimpbunnyProvider : MainAPI() {
         return Elements()
     }
 
+    // Verified models carry a badge inside the widget name element
+    // ("<Name> Verified"); the actor widget should show the bare name.
+    private fun cleanActorName(raw: String?): String? {
+        val cleaned = raw?.trim()
+            ?.replace(Regex("""\s+Verified$""", RegexOption.IGNORE_CASE), "")
+            ?.trim()
+        return cleaned?.takeIf { it.isNotEmpty() }
+    }
+
     private fun Element.cardTitle(): String? {
         val truncate = selectFirst(".text-truncate")
         truncate?.text()?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
@@ -307,15 +316,18 @@ class PimpbunnyProvider : MainAPI() {
                 if (!isModelHref(href)) return@mapNotNull null
                 val card = anchor.parents().take(3).firstOrNull { it.selectFirst("img") != null }
                     ?: anchor.parent()
-                val actorName = card?.selectFirst("[class*=\"_name_\"]")?.text()?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: card?.selectFirst("img")?.attr("alt")?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: return@mapNotNull null
+                // Prefer the avatar alt (never contains the Verified
+                // badge); fall back to the _name_ element text, cleaned.
+                val actorName = cleanActorName(
+                    card?.selectFirst("img")?.attr("alt")
+                        ?: card?.selectFirst("[class*=\"_name_\"]")?.text()
+                ) ?: return@mapNotNull null
                 Actor(actorName, fixUrlNull(pickImage(card?.selectFirst("img"))))
             }.distinctBy { it.name }
         } else emptyList()
 
         val legacyActors = document.select("ul.pages-view-video-models__OeBRr0 li, div.blocks-model-view-title__7xX3ZF").mapNotNull {
-            val name = it.selectFirst("div.pages-view-video-model-title__jPOPZM a, h1, a")?.text()?.trim() ?: return@mapNotNull null
+            val name = cleanActorName(it.selectFirst("div.pages-view-video-model-title__jPOPZM a, h1, a")?.text()) ?: return@mapNotNull null
             if (name.equals("Models", ignoreCase = true) || name.isEmpty()) return@mapNotNull null
             val imgElement = it.selectFirst("img")
             val image = fixUrlNull(imgElement?.attr("data-original")?.ifEmpty { null } ?: imgElement?.attr("src"))
