@@ -1,5 +1,5 @@
 // use an integer for version numbers
-version = 1
+version = 2
 
 android {
     namespace = "com.pimpbunny"
@@ -8,8 +8,6 @@ android {
 cloudstream {
     language    = "en"
     authors     = listOf("clearpath-mind")
-
-    description = "Looking for the hottest content on the internet? PimpBunny brings you the hottest porn videos and lets you chat with the content creators."
 
     /**
     * Status int as the following:

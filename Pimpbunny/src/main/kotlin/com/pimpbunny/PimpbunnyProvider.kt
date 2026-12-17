@@ -9,6 +9,7 @@ import com.lagradost.cloudstream3.utils.*
 import com.lagradost.cloudstream3.LoadResponse.Companion.addActors
 import kotlinx.coroutines.delay
 import org.jsoup.nodes.Document
+import org.jsoup.select.Elements
 
 class PimpbunnyProvider : MainAPI() {
     override var mainUrl = "https://pimpbunny.com"
@@ -74,14 +75,18 @@ class PimpbunnyProvider : MainAPI() {
 
         val document = fetchDocument(url)
 
-        val selector = when (request.name) {
-            "Newest Models" -> "#vt_list_models_with_advertising_custom_models_list_items"
-            "Featured Videos" -> "#pb_index_featured_videos_list_featured_videos_items"
-            else -> ""
-        }.let { if (it.isNotEmpty()) "$it .col, $it .ui-card-root__0dWeQJ" else ".col, .ui-card-root__0dWeQJ" }
-
         val isModel = request.name == "Newest Models"
-        val home = document.select(selector).mapNotNull {
+        // The old per-section container IDs no longer exist after the site
+        // redesign. Featured Videos is scoped by its heading so the other
+        // homepage sections (being watched, comments, models) stay out;
+        // the listing pages are single-section, so .col alone is correct.
+        val cards = if (request.name == "Featured Videos") {
+            val section = document.sectionCards("Featured Videos")
+            if (section.isNotEmpty()) section else document.select(".col")
+        } else {
+            document.select(".col")
+        }
+        val home = cards.mapNotNull {
             it.toSearchResult(isModel)
         }.distinctBy { it.url }
 
@@ -115,22 +120,60 @@ class PimpbunnyProvider : MainAPI() {
         hasClass("item--adv-thumb") || hasClass("js-adv-thumb-item") ||
             hasClass("is-adv-randomized") || selectFirst("div.qualtiy:contains(AD)") != null
 
+    // After the redesign the hashed container/card classes changed, but the
+    // URL shapes (/videos/<slug>/, /onlyfans-creators/<slug>/), .col card
+    // wrappers and .text-truncate titles remained. Parse cards by href.
+    private fun slugSegments(href: String): List<String> =
+        href.removePrefix(mainUrl).substringBefore("?").split("/").filter { it.isNotEmpty() }
+
+    private fun isVideoHref(href: String): Boolean =
+        slugSegments(href).let { it.size >= 2 && it[0] == "videos" }
+
+    private fun isModelHref(href: String): Boolean =
+        slugSegments(href).let {
+            it.size >= 2 && (it[0] == "onlyfans-creators" || it[0] == "onlyfans-models" || it[0] == "models")
+        }
+
+    /** Cards (.col) in the section introduced by a heading with the given text. */
+    private fun Document.sectionCards(vararg headings: String): Elements {
+        for (text in headings) {
+            val heading = selectFirst("h1:contains($text), h2:contains($text), h3:contains($text)")
+                ?: continue
+            // Sections are siblings inside one container, so stop at the
+            // first following sibling that actually contains cards (skips
+            // ad boxes) instead of sweeping in every later section. The
+            // parent pass covers headings wrapped in their own box.
+            for (basis in listOfNotNull(heading, heading.parent(), heading.parent()?.parent())) {
+                val section = basis.nextElementSiblings()
+                    .firstOrNull { it.select(".col").isNotEmpty() }
+                val siblingCards = section?.select(".col") ?: Elements()
+                if (siblingCards.isNotEmpty()) return siblingCards
+            }
+        }
+        return Elements()
+    }
+
+    private fun Element.cardTitle(): String? {
+        val truncate = selectFirst(".text-truncate")
+        truncate?.text()?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        truncate?.attr("title")?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        selectFirst(".ui-card-title__igirYJ")?.text()?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+        return selectFirst("img")?.attr("alt")?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     private fun Element.toSearchResult(isModel: Boolean = true): SearchResponse? {
         if (isAdCard()) return null
-        val anchor = this.selectFirst("a.ui-card-link__KxRw6l, a")
-        val rawHref = anchor?.attr("href")?.trim() ?: return null
-        if (rawHref.isEmpty()) return null
-        if (!rawHref.startsWith("/") && !rawHref.startsWith(mainUrl)) return null
+        val anchor = selectFirst(
+            "a[href*=\"/videos/\"], a[href*=\"/onlyfans-creators/\"], a[href*=\"/onlyfans-models/\"], a[href*=\"/models/\"]"
+        ) ?: return null
+        val href = fixUrlNull(anchor.attr("href")?.trim()) ?: return null
+        val modelHref = isModelHref(href)
+        if (!modelHref && !isVideoHref(href)) return null
 
-        val href = fixUrlNull(rawHref) ?: return null
+        val title = cardTitle() ?: return null
+        val posterUrl = fixUrlNull(pickImage(selectFirst("img")))
 
-        val title = this.selectFirst(".text-truncate")?.text()?.trim()?.takeIf { it.isNotEmpty() }
-            ?: this.selectFirst(".ui-card-title__igirYJ")?.text()?.trim()?.takeIf { it.isNotEmpty() }
-            ?: return null
-        val img = this.selectFirst("img.ui-card-thumbnail__8dZcLX, img")
-        val posterUrl = fixUrlNull(pickImage(img))
-
-        return if (isModel || href.contains("/onlyfans-creators/") || href.contains("/onlyfans-models/")) {
+        return if (isModel || modelHref) {
             newTvSeriesSearchResponse(title, href, TvType.NSFW) {
                 this.posterUrl = posterUrl
                 this.posterHeaders = imageHeaders
@@ -147,7 +190,7 @@ class PimpbunnyProvider : MainAPI() {
         val q = java.net.URLEncoder.encode(query, "UTF-8").replace("+", "%20")
         val searchUrl = if (page <= 1) "$mainUrl/search/$q/" else "$mainUrl/search/$q/$page/"
         val document = fetchDocument(searchUrl)
-        val results = document.select(".col, .ui-card-root__0dWeQJ").mapNotNull {
+        val results = document.select(".col").mapNotNull {
             it.toSearchResult(isModel = false)
         }.distinctBy { it.url }
 
@@ -203,48 +246,62 @@ class PimpbunnyProvider : MainAPI() {
             } ?: emptyList()
         }.distinct()
 
-        // Similar-videos container only: a catch-all card selector would
+        // Similar-videos section only: a catch-all card selector would
         // recommend every card on the page (including this video itself).
         // Related items are videos, not models, hence isModel = false.
-        val recommendations = document
-            .select("div#list_videos_similar_videos_items div.ui-card-root__0dWeQJ")
+        // The old container ID is gone in the redesign; heading-scoped
+        // section first, legacy ID (with new .col cards) as fallback.
+        val similarCards = document.sectionCards("Similar Videos", "Related Videos", "Similar", "More Videos")
+        val recommendationCards = if (similarCards.isNotEmpty()) {
+            similarCards
+        } else {
+            document.select("#list_videos_similar_videos_items .col")
+        }
+        val recommendations = recommendationCards
             .mapNotNull { it.toSearchResult(isModel = false) }
             .filter { it.url != url }
             .distinctBy { it.url }
 
         // Category pages enter the series branch too, but have no
         // model-list container; their listing cards are used as episodes below.
-        val isSeries = url.contains("/onlyfans-creators/") || url.contains("/onlyfans-models/") || url.contains("/categories/")
+        val isSeries = url.contains("/onlyfans-creators/") || url.contains("/onlyfans-models/") ||
+            url.contains("/models/") || url.contains("/categories/")
 
         return if (isSeries) {
             val episodes = mutableListOf<Episode>()
-            val lastPage = document.select("ul.includes-pagination-list__0cyzaJ li a").mapNotNull {
-                it.text().trim().toIntOrNull()
-            }.maxOrNull() ?: 1
+            // Pagination is now exposed as <url>/<n>/ links (the old
+            // pagination classes are gone); old selector kept as fallback.
+            val pagePrefix = "${url.removeSuffix("/")}/"
+            val lastPage = document.select("a[href]").mapNotNull { a ->
+                val href = fixUrlNull(a.attr("href")) ?: return@mapNotNull null
+                if (!href.startsWith(pagePrefix)) return@mapNotNull null
+                href.removePrefix(pagePrefix).substringBefore("/").trim().toIntOrNull()
+            }.maxOrNull()
+                ?: document.select("ul.includes-pagination-list__0cyzaJ li a").mapNotNull {
+                    it.text().trim().toIntOrNull()
+                }.maxOrNull()
+                ?: 1
 
             for (i in 1..minOf(lastPage, 3)) {
                 val pageUrl = if (i == 1) url else "${url.removeSuffix("/")}/$i/"
                 val pageDoc = if (i == 1) document else fetchDocument(pageUrl)
 
-                val modelCards = pageDoc.select("#list_videos_model_video_list_items .ui-card-video__Iv9u1W")
-                // Category pages: no model-list container, fall back to the
-                // page's own listing cards (ads filtered like search results).
-                val cards = if (modelCards.isNotEmpty()) modelCards
-                else pageDoc.select("div.ui-card-root__0dWeQJ").filter { !it.isAdCard() }
-                if (cards.isEmpty()) break
-                cards.forEach { card ->
-                    val epHref = fixUrlNull(card.selectFirst("a.ui-card-link__KxRw6l, a")?.attr("href"))
-                    if (epHref != null) {
-                        episodes.add(newEpisode(epHref) {
-                            this.name = card.selectFirst(".ui-card-title__igirYJ")?.text()?.trim()
-                                ?: card.selectFirst(".text-truncate")?.text()?.trim()
-                            val epImgElement = card.selectFirst("img")
-                            this.posterUrl = if (epImgElement != null) {
-                                fixUrlNull(pickImage(epImgElement))
-                            } else null
-                        })
-                    }
+                // Episodes are the listing's /videos/<slug>/ anchors; name
+                // and poster come from the enclosing .col card. This covers
+                // model pages and category listings alike. The slug check
+                // drops nav links to the bare /videos/ section.
+                var addedAny = false
+                pageDoc.select("a[href*=\"/videos/\"]").forEach { anchor ->
+                    val epHref = fixUrlNull(anchor.attr("href")) ?: return@forEach
+                    if (!isVideoHref(epHref)) return@forEach
+                    val card = anchor.parents().firstOrNull { it.hasClass("col") } ?: anchor.parent()
+                    episodes.add(newEpisode(epHref) {
+                        this.name = card?.cardTitle()
+                        this.posterUrl = fixUrlNull(pickImage(card?.selectFirst("img")))
+                    })
+                    addedAny = true
                 }
+                if (!addedAny) break
             }
 
             newTvSeriesLoadResponse(title, url, TvType.NSFW, episodes.distinctBy { it.data }) {
