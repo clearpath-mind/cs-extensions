@@ -37,7 +37,7 @@ class PimpbunnyProvider : MainAPI() {
     override val mainPage = mainPageOf(
         MainPageData(data = "${mainUrl}/videos",             name = "Newest Videos",   horizontalImages = true),
         MainPageData(data = "${mainUrl}/",                   name = "Featured Videos", horizontalImages = true),
-        MainPageData(data = "${mainUrl}/onlyfans-creators/", name = "Newest Models",   horizontalImages = false)
+        MainPageData(data = "${mainUrl}/onlyfans-creators/", name = "Top Models",      horizontalImages = false)
     )
 
     private fun isBusyPage(html: String): Boolean = html.contains("site is very busy right now")
@@ -75,7 +75,9 @@ class PimpbunnyProvider : MainAPI() {
 
         val document = fetchDocument(url)
 
-        val isModel = request.name == "Newest Models"
+        // Keyed on the URL, not the display name (the row is a popularity
+        // ranking, hence "Top Models", not a recency listing).
+        val isModel = request.data.contains("/onlyfans-creators/")
         // The old per-section container IDs no longer exist after the site
         // redesign. Featured Videos is scoped by its heading so the other
         // homepage sections (being watched, comments, models) stay out;
@@ -134,10 +136,22 @@ class PimpbunnyProvider : MainAPI() {
             it.size >= 2 && (it[0] == "onlyfans-creators" || it[0] == "onlyfans-models" || it[0] == "models")
         }
 
+    // og:title comes suffixed ("<Title> | PimpBunny"); model pages append
+    // ranking info ("<Name> OnlyFans Leaks | 300 Videos | PimpBunny" or
+    // "<Name> Porn | 94 Videos | PimpBunny"). Strip both tails.
+    private fun cleanTitle(raw: String?): String? {
+        var t = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        t = t.removeSuffix(" | PimpBunny").trim()
+        t = Regex("""\s+(OnlyFans Leaks|Porn)\s*\|\s*\d+\s*Videos.*$""").replace(t, "").trim()
+        return t.takeIf { it.isNotEmpty() }
+    }
+
     /** Cards (.col) in the section introduced by a heading with the given text. */
     private fun Document.sectionCards(vararg headings: String): Elements {
         for (text in headings) {
-            val heading = selectFirst("h1:contains($text), h2:contains($text), h3:contains($text)")
+            // Headings are h-tags on listing pages, but the similar-videos
+            // section is introduced by a <button> tab ("Similar Videos").
+            val heading = selectFirst("h1:contains($text), h2:contains($text), h3:contains($text), button:contains($text)")
                 ?: continue
             // Sections are siblings inside one container, so stop at the
             // first following sibling that actually contains cards (skips
@@ -204,10 +218,20 @@ class PimpbunnyProvider : MainAPI() {
         val document = fetchDocument(url)
         if (isBusyPage(document.html())) return null
 
-        val title = document.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
-            ?: document.selectFirst("div.pages-view-video-video-text__wO4wIS, div.pages-view-video-video-title__9lYVyi")?.text()?.trim()
-            ?: document.selectFirst("h1:not(:contains(This site is for adults only))")?.text()?.trim()
-            ?: return null
+        // Series pages: the <h1> is the bare model name, while og:title
+        // carries the ranking tail (cleaned below as a fallback). Video
+        // pages have no <h1>; og:title is the title source there.
+        val seriesPage = url.contains("/onlyfans-creators/") || url.contains("/onlyfans-models/") ||
+            url.contains("/models/") || url.contains("/categories/")
+        val ogTitle = document.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
+        val legacyTitle = document.selectFirst("div.pages-view-video-video-text__wO4wIS, div.pages-view-video-video-title__9lYVyi")?.text()?.trim()
+        val h1Title = document.selectFirst("h1:not(:contains(This site is for adults only))")?.text()?.trim()
+        val rawTitle = if (seriesPage) {
+            h1Title ?: ogTitle ?: legacyTitle
+        } else {
+            ogTitle ?: legacyTitle ?: h1Title
+        }
+        val title = cleanTitle(rawTitle) ?: return null
 
         val description = document.selectFirst("meta[property=og:description]")?.attr("content")?.trim()
             ?: document.selectFirst("div.pages-view-video-description__CuSQws, div.blocks-model-view-creator-description__MQ09nz")?.text()?.trim()
@@ -216,7 +240,10 @@ class PimpbunnyProvider : MainAPI() {
             ?: fixUrlNull(document.selectFirst("div.pages-view-video-player-wrapper__8D_N_ img, div.blocks-model-view-thumbnail__z5_Ral img")?.attr("data-original"))
             ?: fixUrlNull(document.selectFirst("div.pages-view-video-player-wrapper__8D_N_ img, div.blocks-model-view-thumbnail__z5_Ral img")?.attr("src"))
 
-        val duration = document.selectFirst("meta[property=video:duration]")?.attr("content")?.toIntOrNull()
+        // The video:duration meta is in seconds; LoadResponse.duration is
+        // in minutes, so convert (nearest minute) instead of assigning raw.
+        val durationSeconds = document.selectFirst("meta[property=video:duration]")?.attr("content")?.toIntOrNull()
+        val duration = durationSeconds?.let { (it + 30) / 60 }
             ?: getDurationFromString(document.selectFirst("div.fp-time-duration, span.pages-view-video-views___bmCJD")?.text())
 
         val year = document.selectFirst("meta[property=video:release_date]")?.attr("content")?.let {
