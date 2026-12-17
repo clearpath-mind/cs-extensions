@@ -40,13 +40,13 @@
     {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/Pimpbunny.cs3",
         "status": 1,
-        "version": 5,
+        "version": 6,
         "name": "Pimpbunny",
         "internalName": "Pimpbunny",
         "authors": [
             "clearpath-mind"
         ],
-        "fileSize": 48418,
+        "fileSize": 48403,
         "repositoryUrl": "https://github.com/clearpath-mind/cs-extensions",
         "language": "en",
         "tvTypes": [
@@ -54,7 +54,7 @@
         ],
         "iconUrl": "https://t2.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=https://pimpbunny.com/&size=128",
         "apiVersion": 1,
-        "fileHash": "sha256-4a939d3bb0387e4f790c8e97b8fe9ed8e27e336ec331d548ca0b36da8926dbbe"
+        "fileHash": "sha256-71a664ebecd2353338efc8c9fd4d4574a06bb44e31554facc0ce24c5e0b48cfe"
     },
     {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/Porn4fans.cs3",
