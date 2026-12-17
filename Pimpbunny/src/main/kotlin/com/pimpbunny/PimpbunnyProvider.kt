@@ -1,0 +1,291 @@
+// Ported from Kraptor123/Cs-GizliKeyif Pimpbunny (by ByAyzen).
+
+package com.pimpbunny
+
+import com.lagradost.api.Log
+import org.jsoup.nodes.Element
+import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.utils.*
+import com.lagradost.cloudstream3.LoadResponse.Companion.addActors
+import kotlinx.coroutines.delay
+import org.jsoup.nodes.Document
+
+class PimpbunnyProvider : MainAPI() {
+    override var mainUrl = "https://pimpbunny.com"
+    override var name = "Pimpbunny"
+    override val hasMainPage = true
+    override var lang = "en"
+    override val hasQuickSearch = true
+    override val supportedTypes = setOf(TvType.NSFW)
+    override val vpnStatus = VPNStatus.MightBeNeeded
+
+    private val tag             = "pimpbunny"
+    private val cloudflareKiller = BunnyShieldKiller()
+
+    // Bunny Shield, sadece UA+Referer ile gelen gorsel isteklerini 403'luyor; tarayici gibi basliklar gerekiyor.
+    private val imageHeaders = mapOf(
+        "User-Agent" to BunnyShieldKiller.USER_AGENT,
+        "Referer" to "$mainUrl/",
+        "Accept" to "image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
+        "Accept-Language" to "en-US,en;q=0.9",
+        "Sec-Fetch-Dest" to "image",
+        "Sec-Fetch-Mode" to "no-cors",
+        "Sec-Fetch-Site" to "same-origin"
+    )
+
+    override val mainPage = mainPageOf(
+        MainPageData(data = "${mainUrl}/videos",             name = "Newest Videos",   horizontalImages = true),
+        MainPageData(data = "${mainUrl}/",                   name = "Featured Videos", horizontalImages = true),
+        MainPageData(data = "${mainUrl}/onlyfans-creators/", name = "Newest Models",   horizontalImages = false)
+    )
+
+    private fun isBusyPage(html: String): Boolean = html.contains("site is very busy right now")
+
+    private suspend fun fetchDocument(url: String): Document {
+        val document = app.get(
+            url = url,
+            interceptor = cloudflareKiller,
+            headers = mapOf("Referer" to "$mainUrl/")
+        ).document
+        if (!isBusyPage(document.html())) return document
+        Log.d(tag, "busy page, retrying: $url")
+        delay(12_000L)
+        return app.get(
+            url = url,
+            interceptor = cloudflareKiller,
+            headers = mapOf("Referer" to "$mainUrl/")
+        ).document
+    }
+
+    private suspend fun fetchText(url: String): String {
+        val text = app.get(url, interceptor = cloudflareKiller).text
+        if (!isBusyPage(text)) return text
+        Log.d(tag, "busy page, retrying: $url")
+        delay(12_000L)
+        return app.get(url, interceptor = cloudflareKiller).text
+    }
+
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        val url = if (page <= 1) {
+            request.data
+        } else {
+            "${request.data.removeSuffix("/")}/$page/"
+        }
+
+        val document = fetchDocument(url)
+
+        val selector = when (request.name) {
+            "Newest Models" -> "#vt_list_models_with_advertising_custom_models_list_items"
+            "Featured Videos" -> "#pb_index_featured_videos_list_featured_videos_items"
+            else -> ""
+        }.let { if (it.isNotEmpty()) "$it .col, $it .ui-card-root__0dWeQJ" else ".col, .ui-card-root__0dWeQJ" }
+
+        val isModel = request.name == "Newest Models"
+        val home = document.select(selector).mapNotNull {
+            it.toSearchResult(isModel)
+        }.distinctBy { it.url }
+
+        return newHomePageResponse(
+            list = HomePageList(
+                name = request.name,
+                list = home,
+                isHorizontalImages = !isModel
+            ),
+            hasNext = home.isNotEmpty()
+        )
+    }
+
+    // attr() eksik ozellikte "" doner (null degil), bu yuzden ?: zinciri calismaz; ilk dolu olani sec.
+    private fun pickImage(img: Element?): String? = rawPickImage(img)
+        // Android 11 AVIF cozemiyor; ?format=avif&quality=100 kalkinca duz .jpg gelir.
+        ?.replace(Regex("[?&]format=avif(&quality=\\d+)?"), "")
+
+    private fun rawPickImage(img: Element?): String? {
+        if (img == null) return null
+        for (a in listOf("data-original", "data-src", "data-webp", "data-lazy-src", "data-thumb", "src")) {
+            val v = img.attr(a).trim()
+            if (v.isNotEmpty() && !v.startsWith("data:")) return v
+        }
+        return listOf("data-srcset", "srcset").map { img.attr(it).trim() }.firstOrNull { it.isNotEmpty() }
+            ?.substringBefore(",")?.trim()?.substringBefore(" ")?.takeIf { it.isNotEmpty() && !it.startsWith("data:") }
+    }
+
+    // "qualtiy" is the site's own (misspelled) class name; keep it verbatim.
+    private fun Element.isAdCard(): Boolean =
+        hasClass("item--adv-thumb") || hasClass("js-adv-thumb-item") ||
+            hasClass("is-adv-randomized") || selectFirst("div.qualtiy:contains(AD)") != null
+
+    private fun Element.toSearchResult(isModel: Boolean = true): SearchResponse? {
+        if (isAdCard()) return null
+        val anchor = this.selectFirst("a.ui-card-link__KxRw6l, a")
+        val rawHref = anchor?.attr("href")?.trim() ?: return null
+        if (rawHref.isEmpty()) return null
+        if (!rawHref.startsWith("/") && !rawHref.startsWith(mainUrl)) return null
+
+        val href = fixUrlNull(rawHref) ?: return null
+
+        val title = this.selectFirst(".text-truncate")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: this.selectFirst(".ui-card-title__igirYJ")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return null
+        val img = this.selectFirst("img.ui-card-thumbnail__8dZcLX, img")
+        val posterUrl = fixUrlNull(pickImage(img))
+
+        return if (isModel || href.contains("/onlyfans-creators/") || href.contains("/onlyfans-models/")) {
+            newTvSeriesSearchResponse(title, href, TvType.NSFW) {
+                this.posterUrl = posterUrl
+                this.posterHeaders = imageHeaders
+            }
+        } else {
+            newMovieSearchResponse(title, href, TvType.NSFW) {
+                this.posterUrl = posterUrl
+                this.posterHeaders = imageHeaders
+            }
+        }
+    }
+
+    override suspend fun search(query: String, page: Int): SearchResponseList {
+        val q = java.net.URLEncoder.encode(query, "UTF-8").replace("+", "%20")
+        val searchUrl = if (page <= 1) "$mainUrl/search/$q/" else "$mainUrl/search/$q/$page/"
+        val document = fetchDocument(searchUrl)
+        val results = document.select(".col, .ui-card-root__0dWeQJ").mapNotNull {
+            it.toSearchResult(isModel = false)
+        }.distinctBy { it.url }
+
+        return newSearchResponseList(results, hasNext = results.isNotEmpty())
+    }
+
+    override suspend fun quickSearch(query: String): List<SearchResponse>? = search(query, 1).items
+
+    override suspend fun load(url: String): LoadResponse? {
+        Log.d(tag, "Load url: $url")
+        val document = fetchDocument(url)
+        if (isBusyPage(document.html())) return null
+
+        val title = document.selectFirst("meta[property=og:title]")?.attr("content")?.trim()
+            ?: document.selectFirst("div.pages-view-video-video-text__wO4wIS, div.pages-view-video-video-title__9lYVyi")?.text()?.trim()
+            ?: document.selectFirst("h1:not(:contains(This site is for adults only))")?.text()?.trim()
+            ?: return null
+
+        val description = document.selectFirst("meta[property=og:description]")?.attr("content")?.trim()
+            ?: document.selectFirst("div.pages-view-video-description__CuSQws, div.blocks-model-view-creator-description__MQ09nz")?.text()?.trim()
+
+        val mainPoster = fixUrlNull(document.selectFirst("meta[property=og:image]")?.attr("content"))
+            ?: fixUrlNull(document.selectFirst("div.pages-view-video-player-wrapper__8D_N_ img, div.blocks-model-view-thumbnail__z5_Ral img")?.attr("data-original"))
+            ?: fixUrlNull(document.selectFirst("div.pages-view-video-player-wrapper__8D_N_ img, div.blocks-model-view-thumbnail__z5_Ral img")?.attr("src"))
+
+        val duration = document.selectFirst("meta[property=video:duration]")?.attr("content")?.toIntOrNull()
+            ?: getDurationFromString(document.selectFirst("div.fp-time-duration, span.pages-view-video-views___bmCJD")?.text())
+
+        val year = document.selectFirst("meta[property=video:release_date]")?.attr("content")?.let {
+            Regex("\\d{4}").find(it)?.value?.toIntOrNull()
+        } ?: document.selectFirst("div.pages-view-video-video-info__re_sY")?.text()?.let {
+            Regex("\\d{4}").find(it)?.value?.toIntOrNull()
+        }
+
+        val tags = document.select("meta[property=video:tag]").map { it.attr("content").trim() }
+            .ifEmpty {
+                document.select("ul.pages-view-video-categories__OWVJKQ li a, ul.includes-list-categories-wrapper__NTP3e_ li a, ul.pages-view-video-tags__EjO14g li a")
+                    .map { it.text().trim() }
+            }
+            .filter { it.isNotEmpty() && !it.equals("Categories", ignoreCase = true) && !it.equals("Tags", ignoreCase = true) }
+            .distinct()
+
+        val actors = document.select("ul.pages-view-video-models__OeBRr0 li, div.blocks-model-view-title__7xX3ZF").mapNotNull {
+            val name = it.selectFirst("div.pages-view-video-model-title__jPOPZM a, h1, a")?.text()?.trim() ?: return@mapNotNull null
+            if (name.equals("Models", ignoreCase = true) || name.isEmpty()) return@mapNotNull null
+            val imgElement = it.selectFirst("img")
+            val image = fixUrlNull(imgElement?.attr("data-original")?.ifEmpty { null } ?: imgElement?.attr("src"))
+            Actor(name, image)
+        }.ifEmpty {
+            Regex("""video_models:\s*['"]([^'"]+)['"]""").find(document.html())?.groupValues?.get(1)?.split(",")?.mapNotNull {
+                val n = it.trim()
+                if (n.isNotEmpty()) Actor(n) else null
+            } ?: emptyList()
+        }.distinct()
+
+        // Similar-videos container only: a catch-all card selector would
+        // recommend every card on the page (including this video itself).
+        // Related items are videos, not models, hence isModel = false.
+        val recommendations = document
+            .select("div#list_videos_similar_videos_items div.ui-card-root__0dWeQJ")
+            .mapNotNull { it.toSearchResult(isModel = false) }
+            .filter { it.url != url }
+            .distinctBy { it.url }
+
+        // Category pages enter the series branch too, but have no
+        // model-list container; their listing cards are used as episodes below.
+        val isSeries = url.contains("/onlyfans-creators/") || url.contains("/onlyfans-models/") || url.contains("/categories/")
+
+        return if (isSeries) {
+            val episodes = mutableListOf<Episode>()
+            val lastPage = document.select("ul.includes-pagination-list__0cyzaJ li a").mapNotNull {
+                it.text().trim().toIntOrNull()
+            }.maxOrNull() ?: 1
+
+            for (i in 1..minOf(lastPage, 3)) {
+                val pageUrl = if (i == 1) url else "${url.removeSuffix("/")}/$i/"
+                val pageDoc = if (i == 1) document else fetchDocument(pageUrl)
+
+                val modelCards = pageDoc.select("#list_videos_model_video_list_items .ui-card-video__Iv9u1W")
+                // Category pages: no model-list container, fall back to the
+                // page's own listing cards (ads filtered like search results).
+                val cards = if (modelCards.isNotEmpty()) modelCards
+                else pageDoc.select("div.ui-card-root__0dWeQJ").filter { !it.isAdCard() }
+                if (cards.isEmpty()) break
+                cards.forEach { card ->
+                    val epHref = fixUrlNull(card.selectFirst("a.ui-card-link__KxRw6l, a")?.attr("href"))
+                    if (epHref != null) {
+                        episodes.add(newEpisode(epHref) {
+                            this.name = card.selectFirst(".ui-card-title__igirYJ")?.text()?.trim()
+                                ?: card.selectFirst(".text-truncate")?.text()?.trim()
+                            val epImgElement = card.selectFirst("img")
+                            this.posterUrl = if (epImgElement != null) {
+                                fixUrlNull(pickImage(epImgElement))
+                            } else null
+                        })
+                    }
+                }
+            }
+
+            newTvSeriesLoadResponse(title, url, TvType.NSFW, episodes.distinctBy { it.data }) {
+                this.posterUrl = mainPoster ?: actors.firstOrNull()?.image
+                this.posterHeaders = imageHeaders
+                this.plot = description
+                this.tags = tags
+                this.duration = duration
+                this.year = year
+                this.recommendations = recommendations
+                addActors(actors)
+            }
+        } else {
+            newMovieLoadResponse(title, url, TvType.NSFW, url) {
+                this.posterUrl = mainPoster ?: actors.firstOrNull()?.image
+                this.posterHeaders = imageHeaders
+                this.plot = description
+                this.duration = duration
+                this.year = year
+                this.tags = tags
+                this.recommendations = recommendations
+                addActors(actors)
+            }
+        }
+    }
+
+    override suspend fun loadLinks(
+        data: String,
+        isCasting: Boolean,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ): Boolean {
+        Log.d(tag, "loadLinks data = $data")
+        val response = fetchText(data)
+        return KtPlayerExtractor.getLinks(
+            sourceName         = name,
+            mainUrl            = mainUrl,
+            pageUrl            = data,
+            pageHtml           = response,
+            cookieHeaders      = cloudflareKiller.mediaHeaders(data),
+            callback           = callback
+        )
+    }
+}
