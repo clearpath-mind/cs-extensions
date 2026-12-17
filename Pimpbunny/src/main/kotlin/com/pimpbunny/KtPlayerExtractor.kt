@@ -71,7 +71,7 @@ object KtPlayerExtractor {
         cookieHeaders: Map<String, String> = emptyMap(),
         callback: (ExtractorLink) -> Unit
     ): Boolean {
-        val slots  = slotsFrom(pageHtml)
+        val slots  = (slotsFrom(pageHtml) + slotsFromPlayerProps(pageHtml)).distinctBy { it.url }
         val direct = slots.filter { isPlayable(it.url) }
 
         Log.d(TAG, "$sourceName slots = ${slots.map { "${it.key}=${it.label}" }}, playable = ${direct.size}")
@@ -122,6 +122,26 @@ object KtPlayerExtractor {
                 val real = deobfuscate(url, license) ?: return@mapNotNull null
                 KtPlayerSlot(key, real, vars["${key}_text"]?.ifEmpty { null })
             }
+    }
+
+    // The redesigned player has no flashvars; its source list (one entry
+    // per quality, e.g. 1440p/1080p/720p, tokenized get_video mp4s) lives
+    // in an astro-island's props right after "initialSource":
+    //   "sources":[{"name":[0,"1440p"],"quality":[0,"2k"],"src":[0,"https://...get_video/..._1440p.mp4/?v-acctoken=..."]}, ...]
+    // Props are HTML-entity-escaped in the page source, so unescape first
+    // and only scan a bounded window after the player's "sources" key.
+    private fun slotsFromPlayerProps(html: String): List<KtPlayerSlot> {
+        val decoded = html.replace("&quot;", "\"").replace("&amp;", "&")
+        val anchor = decoded.indexOf("\"initialSource\"").let { if (it >= 0) it else 0 }
+        val sourcesStart = decoded.indexOf("\"sources\":", anchor)
+        if (sourcesStart < 0) return emptyList()
+        val window = decoded.substring(sourcesStart, minOf(decoded.length, sourcesStart + 8000))
+
+        val sourceRegex = Regex("\"name\":\\[0,\"(\\d+p)\"\\],\"quality\":\\[0,(?:\"[^\"]*\"|null)\\],\"src\":\\[0,\"(https://[^\"]+)\"\\]")
+        return sourceRegex.findAll(window)
+            .map { KtPlayerSlot("player_${it.groupValues[1]}", it.groupValues[2], it.groupValues[1]) }
+            .distinctBy { it.label }
+            .toList()
     }
 
     private fun deobfuscate(url: String, license: String?): String? {

@@ -246,12 +246,23 @@ class PimpbunnyProvider : MainAPI() {
         // og:description is never a real description on this site: generic
         // boilerplate on model pages, a title paraphrase on video pages.
         // Model pages carry a real bio in an ExpandingText island instead;
-        // video pages get no plot at all.
+        // video pages use their on-page description element below.
         val modelPage = url.contains("/onlyfans-creators/") || url.contains("/onlyfans-models/") ||
             url.contains("/models/")
         val modelBio = if (modelPage) {
             document.selectFirst("astro-island[component-export=\"ExpandingText\"]")
                 ?.text()?.trim()?.takeIf { it.isNotEmpty() }
+        } else null
+
+        // Video pages: some carry a real on-page description element
+        // (it duplicates og:description); show it when present. Ad cards
+        // also use _description_ classes with "Free OnlyFans" text, hence
+        // the exclusion. Pages without one get no plot (see above).
+        val videoDescription = if (!seriesPage) {
+            document.select("[class*=\"_description_\"]")
+                .map { it.text().trim() }
+                .filter { it.isNotEmpty() && !it.equals("Free OnlyFans", ignoreCase = true) }
+                .maxByOrNull { it.length }
         } else null
 
         val mainPoster = fixUrlNull(document.selectFirst("meta[property=og:image]")?.attr("content"))
@@ -286,7 +297,24 @@ class PimpbunnyProvider : MainAPI() {
             .filter { it.isNotEmpty() && !it.equals("Categories", ignoreCase = true) && !it.equals("Tags", ignoreCase = true) }
             .distinct()
 
-        val actors = document.select("ul.pages-view-video-models__OeBRr0 li, div.blocks-model-view-title__7xX3ZF").mapNotNull {
+        // Model widget on video pages: thumbnail card(s) for the featured
+        // model(s) (anchors carrying a _thumbnail_ class, with a _name_
+        // element and avatar img in the card). Legacy selectors below are
+        // the pre-redesign markup, kept as fallback.
+        val widgetActors = if (!seriesPage) {
+            document.select("a[class*=\"_thumbnail_\"]").mapNotNull { anchor ->
+                val href = fixUrlNull(anchor.attr("href")) ?: return@mapNotNull null
+                if (!isModelHref(href)) return@mapNotNull null
+                val card = anchor.parents().take(3).firstOrNull { it.selectFirst("img") != null }
+                    ?: anchor.parent()
+                val actorName = card?.selectFirst("[class*=\"_name_\"]")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: card?.selectFirst("img")?.attr("alt")?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return@mapNotNull null
+                Actor(actorName, fixUrlNull(pickImage(card?.selectFirst("img"))))
+            }.distinctBy { it.name }
+        } else emptyList()
+
+        val legacyActors = document.select("ul.pages-view-video-models__OeBRr0 li, div.blocks-model-view-title__7xX3ZF").mapNotNull {
             val name = it.selectFirst("div.pages-view-video-model-title__jPOPZM a, h1, a")?.text()?.trim() ?: return@mapNotNull null
             if (name.equals("Models", ignoreCase = true) || name.isEmpty()) return@mapNotNull null
             val imgElement = it.selectFirst("img")
@@ -298,6 +326,7 @@ class PimpbunnyProvider : MainAPI() {
                 if (n.isNotEmpty()) Actor(n) else null
             } ?: emptyList()
         }.distinct()
+        val actors = widgetActors.ifEmpty { legacyActors }
 
         // Similar-videos section only: a catch-all card selector would
         // recommend every card on the page (including this video itself).
@@ -381,8 +410,10 @@ class PimpbunnyProvider : MainAPI() {
             newMovieLoadResponse(title, url, TvType.NSFW, url) {
                 this.posterUrl = mainPoster ?: actors.firstOrNull()?.image
                 this.posterHeaders = imageHeaders
-                // No plot: the site's video "description" is a title
-                // paraphrase or generic promo text (see modelBio above).
+                // On-page description element when the site provides one;
+                // otherwise no plot rather than the og title paraphrase /
+                // generic promo text (see modelBio above).
+                this.plot = videoDescription
                 this.duration = duration
                 this.year = year
                 this.tags = tags
