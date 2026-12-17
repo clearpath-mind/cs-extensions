@@ -42,28 +42,38 @@ class PimpbunnyProvider : MainAPI() {
 
     private fun isBusyPage(html: String): Boolean = html.contains("site is very busy right now")
 
+    // The busy page appears intermittently (also mid-pagination); one
+    // retry was not enough on device, so allow up to 3 attempts total.
     private suspend fun fetchDocument(url: String): Document {
-        val document = app.get(
+        var document = app.get(
             url = url,
             interceptor = cloudflareKiller,
             headers = mapOf("Referer" to "$mainUrl/")
         ).document
-        if (!isBusyPage(document.html())) return document
-        Log.d(tag, "busy page, retrying: $url")
-        delay(12_000L)
-        return app.get(
-            url = url,
-            interceptor = cloudflareKiller,
-            headers = mapOf("Referer" to "$mainUrl/")
-        ).document
+        var attempt = 0
+        while (isBusyPage(document.html()) && attempt < 2) {
+            attempt++
+            Log.d(tag, "busy page, retrying ($attempt): $url")
+            delay(12_000L)
+            document = app.get(
+                url = url,
+                interceptor = cloudflareKiller,
+                headers = mapOf("Referer" to "$mainUrl/")
+            ).document
+        }
+        return document
     }
 
     private suspend fun fetchText(url: String): String {
-        val text = app.get(url, interceptor = cloudflareKiller).text
-        if (!isBusyPage(text)) return text
-        Log.d(tag, "busy page, retrying: $url")
-        delay(12_000L)
-        return app.get(url, interceptor = cloudflareKiller).text
+        var text = app.get(url, interceptor = cloudflareKiller).text
+        var attempt = 0
+        while (isBusyPage(text) && attempt < 2) {
+            attempt++
+            Log.d(tag, "busy page, retrying ($attempt): $url")
+            delay(12_000L)
+            text = app.get(url, interceptor = cloudflareKiller).text
+        }
+        return text
     }
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
@@ -233,8 +243,16 @@ class PimpbunnyProvider : MainAPI() {
         }
         val title = cleanTitle(rawTitle) ?: return null
 
-        val description = document.selectFirst("meta[property=og:description]")?.attr("content")?.trim()
-            ?: document.selectFirst("div.pages-view-video-description__CuSQws, div.blocks-model-view-creator-description__MQ09nz")?.text()?.trim()
+        // og:description is never a real description on this site: generic
+        // boilerplate on model pages, a title paraphrase on video pages.
+        // Model pages carry a real bio in an ExpandingText island instead;
+        // video pages get no plot at all.
+        val modelPage = url.contains("/onlyfans-creators/") || url.contains("/onlyfans-models/") ||
+            url.contains("/models/")
+        val modelBio = if (modelPage) {
+            document.selectFirst("astro-island[component-export=\"ExpandingText\"]")
+                ?.text()?.trim()?.takeIf { it.isNotEmpty() }
+        } else null
 
         val mainPoster = fixUrlNull(document.selectFirst("meta[property=og:image]")?.attr("content"))
             ?: fixUrlNull(document.selectFirst("div.pages-view-video-player-wrapper__8D_N_ img, div.blocks-model-view-thumbnail__z5_Ral img")?.attr("data-original"))
@@ -252,11 +270,19 @@ class PimpbunnyProvider : MainAPI() {
             Regex("\\d{4}").find(it)?.value?.toIntOrNull()
         }
 
-        val tags = document.select("meta[property=video:tag]").map { it.attr("content").trim() }
-            .ifEmpty {
-                document.select("ul.pages-view-video-categories__OWVJKQ li a, ul.includes-list-categories-wrapper__NTP3e_ li a, ul.pages-view-video-tags__EjO14g li a")
-                    .map { it.text().trim() }
-            }
+        val metaTags = document.select("meta[property=video:tag]").map { it.attr("content").trim() }
+        // Model pages have no video:tag metas; their categories live in the
+        // SidebarCategoryList island's props ("name":[0,"..."] entries).
+        // The rendered links are client-side only, so parse the props.
+        val modelTags = if (modelPage) {
+            val props = document.selectFirst("astro-island[component-export=\"SidebarCategoryList\"]")
+                ?.attr("props").orEmpty()
+            Regex("\"name\":\\[0,\"([^\"]+)\"").findAll(props).map { it.groupValues[1] }.toList()
+        } else emptyList()
+        val legacyTags = document
+            .select("ul.pages-view-video-categories__OWVJKQ li a, ul.includes-list-categories-wrapper__NTP3e_ li a, ul.pages-view-video-tags__EjO14g li a")
+            .map { it.text().trim() }
+        val tags = metaTags.ifEmpty { modelTags }.ifEmpty { legacyTags }
             .filter { it.isNotEmpty() && !it.equals("Categories", ignoreCase = true) && !it.equals("Tags", ignoreCase = true) }
             .distinct()
 
@@ -309,32 +335,42 @@ class PimpbunnyProvider : MainAPI() {
                 }.maxOrNull()
                 ?: 1
 
-            for (i in 1..minOf(lastPage, 3)) {
-                val pageUrl = if (i == 1) url else "${url.removeSuffix("/")}/$i/"
-                val pageDoc = if (i == 1) document else fetchDocument(pageUrl)
-
-                // Episodes are the listing's /videos/<slug>/ anchors; name
-                // and poster come from the enclosing .col card. This covers
-                // model pages and category listings alike. The slug check
-                // drops nav links to the bare /videos/ section.
-                var addedAny = false
+            // Episodes are the listing's /videos/<slug>/ anchors; name and
+            // poster come from the enclosing .col card. This covers model
+            // pages and category listings alike. The slug check drops nav
+            // links to the bare /videos/ section.
+            fun episodesFrom(pageDoc: Document): List<Episode> {
+                val pageEpisodes = mutableListOf<Episode>()
                 pageDoc.select("a[href*=\"/videos/\"]").forEach { anchor ->
                     val epHref = fixUrlNull(anchor.attr("href")) ?: return@forEach
                     if (!isVideoHref(epHref)) return@forEach
                     val card = anchor.parents().firstOrNull { it.hasClass("col") } ?: anchor.parent()
-                    episodes.add(newEpisode(epHref) {
+                    pageEpisodes.add(newEpisode(epHref) {
                         this.name = card?.cardTitle()
                         this.posterUrl = fixUrlNull(pickImage(card?.selectFirst("img")))
                     })
-                    addedAny = true
                 }
-                if (!addedAny) break
+                return pageEpisodes
+            }
+
+            // All parsed pages (no artificial cap: Ella Alexandra is 4
+            // pages / 117 videos). A busy page mid-pagination yields no
+            // anchors, so retry such a page once before giving up on the
+            // remaining pages instead of truncating the episode list.
+            for (i in 1..lastPage) {
+                val pageUrl = if (i == 1) url else "${url.removeSuffix("/")}/$i/"
+                var pageEpisodes = episodesFrom(if (i == 1) document else fetchDocument(pageUrl))
+                if (pageEpisodes.isEmpty() && i > 1) {
+                    pageEpisodes = episodesFrom(fetchDocument(pageUrl))
+                }
+                if (pageEpisodes.isEmpty()) break
+                episodes.addAll(pageEpisodes)
             }
 
             newTvSeriesLoadResponse(title, url, TvType.NSFW, episodes.distinctBy { it.data }) {
                 this.posterUrl = mainPoster ?: actors.firstOrNull()?.image
                 this.posterHeaders = imageHeaders
-                this.plot = description
+                this.plot = modelBio
                 this.tags = tags
                 this.duration = duration
                 this.year = year
@@ -345,7 +381,8 @@ class PimpbunnyProvider : MainAPI() {
             newMovieLoadResponse(title, url, TvType.NSFW, url) {
                 this.posterUrl = mainPoster ?: actors.firstOrNull()?.image
                 this.posterHeaders = imageHeaders
-                this.plot = description
+                // No plot: the site's video "description" is a title
+                // paraphrase or generic promo text (see modelBio above).
                 this.duration = duration
                 this.year = year
                 this.tags = tags
