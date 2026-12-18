@@ -88,6 +88,9 @@ class MangopornProvider : MainAPI() {
         val home = try {
             val response = app.get(url, headers = defaultHeaders, timeout = 10)
             Log.d("Mangoporn", "code=${response.code} url=${response.url}")
+            // Dead category paths return a soft-404 page embedding generic
+            // cards; parsing it makes every bad row show the same listing.
+            if (response.code == 404) return newHomePageResponse(request.name, emptyList())
             val cards    = response.document.select("article.card")
             Log.d("Mangoporn", "cardsCount=${cards.size}")
             val items    = cards.mapNotNull { it.toSearchResult() }
