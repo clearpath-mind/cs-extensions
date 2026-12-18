@@ -69,6 +69,7 @@ class MangopornVoe : Voe() {
 class PeeplayerExtractor : ExtractorApi() {
     override var name = "Peeplayer"
     override var mainUrl = "https://peeplayer.com"
+    override val requiresReferer = false
 
     override suspend fun getUrl(
         url: String,
@@ -95,6 +96,7 @@ class PeeplayerExtractor : ExtractorApi() {
 class StreamasiaExtractor : ExtractorApi() {
     override var name = "Streamasia"
     override var mainUrl = "https://streamasia.live"
+    override val requiresReferer = false
 
     override suspend fun getUrl(
         url: String,
