@@ -131,7 +131,7 @@ object MangoAyarlar {
         "movies/studios/asia-bootleg" to "Asia Bootleg",
         "movies/genre/bathroom" to "Bathroom",
         "movies/genre/tattoos" to "Tattoos"
-    ) + (1980..2025).filter { it !in setOf(1980, 1986, 1987) }.map { "movies/year/$it" to "$it" }.sortedBy { it.second.lowercase() }
+    ) + (1980..2026).filter { it !in setOf(1980, 1986, 1987) }.map { "movies/year/$it" to "$it" }.sortedBy { it.second.lowercase() }
 
     private val defaultEnabledNames = setOf(
         "Latest Release", "Most Viewed", "Longest", "Top Rated", "Random Contents"

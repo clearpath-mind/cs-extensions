@@ -19,6 +19,7 @@ class MangopornProvider : MainAPI() {
     override var mainUrl              = "https://mangoporn.net"
     override var name                 = "Mangoporn"
     override val hasMainPage          = true
+    override val hasQuickSearch       = true
     override var lang                 = "en"
     override val hasDownloadSupport   = true
     override val supportedTypes       = setOf(TvType.NSFW)
@@ -59,7 +60,7 @@ class MangopornProvider : MainAPI() {
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val dataUrl = request.data
         val url     = if (dataUrl.contains("random", ignoreCase = true)) {
-            val randomPage = Random.nextInt(1, 3801)
+            val randomPage = Random.nextInt(1, 4931)
             "$mainUrl/movies/page/$randomPage/"
         } else if (page == 1) {
             dataUrl

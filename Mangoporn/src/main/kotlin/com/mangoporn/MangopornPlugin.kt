@@ -9,7 +9,6 @@ import com.lagradost.cloudstream3.extractors.Lulustream1
 import com.lagradost.cloudstream3.extractors.MixDropAg
 import com.lagradost.cloudstream3.extractors.Playmogo
 import com.lagradost.cloudstream3.extractors.VinovoTo
-import com.lagradost.cloudstream3.extractors.Voe
 import com.lagradost.cloudstream3.plugins.CloudstreamPlugin
 import com.lagradost.cloudstream3.plugins.Plugin
 
@@ -19,15 +18,18 @@ class MangopornPlugin : Plugin() {
         registerMainAPI(MangopornProvider())
 
         // Hosts mangoporn.net embeds (verified live against its
-        // data-servers). Upstream extractor families cover all of these
-        // except peeplayer.com / framestream.cv / streamasia.live, which
-        // simply don't resolve until a dedicated extractor is added.
+        // data-servers). Upstream families cover most; peeplayer /
+        // streamasia are local (MangopornExtractors), voe.sx uses the
+        // audio-safe MangopornVoe wrapper. framestream.cv (encrypted
+        // JS SPA) has no extractor yet.
         registerExtractorAPI(Playmogo())
         registerExtractorAPI(MixDropAg())
         registerExtractorAPI(MangopornSeenSt())
         registerExtractorAPI(VinovoTo())
         registerExtractorAPI(Lulustream1())
-        registerExtractorAPI(Voe())
+        registerExtractorAPI(MangopornVoe())
+        registerExtractorAPI(PeeplayerExtractor())
+        registerExtractorAPI(StreamasiaExtractor())
 
         this.openSettings = { ctx: Context ->
             MangoAyarlar.showSettingsDialog(ctx as AppCompatActivity) {
