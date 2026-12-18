@@ -1,5 +1,5 @@
 // use an integer for version numbers
-version = 5
+version = 6
 
 android {
     namespace = "com.mangoporn"
@@ -22,7 +22,7 @@ cloudstream {
     // You can find a list of avaliable types here:
     // https://recloudstream.github.io/cloudstream/html/app/com.lagradost.cloudstream3/-tv-type/index.html
     tvTypes = listOf("NSFW")
-    iconUrl = "https://mangoporn.net/wp-content/uploads/2024/07/mangoporn.net_.png"
+    iconUrl = "https://mangoporn.net/wp-content/uploads/spt-brand/icon-192-64571e0c.png"
 }
 
 dependencies {

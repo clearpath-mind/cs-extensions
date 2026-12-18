@@ -122,6 +122,43 @@ class StreamasiaExtractor : ExtractorApi() {
     }
 }
 
+// Vendored from upstream cloudstream3 Flyfile extractor (same reason
+// as MangopornSeenSt above: new upstream extractor, not in the pinned
+// pre-release jar). Uses AppUtils.parseJson instead of upstream's
+// NiceHttp .parsed<T>().
+class MangopornFlyfile : ExtractorApi() {
+    override val name = "FlyFile"
+    override val mainUrl = "https://flyfile.app"
+    override val requiresReferer = false
+    private val apiUrl = "https://api.flyfile.app"
+
+    override suspend fun getUrl(
+        url: String,
+        referer: String?,
+        subtitleCallback: (SubtitleFile) -> Unit,
+        callback: (ExtractorLink) -> Unit
+    ) {
+        val videoId = url.substringAfterLast("/")
+        val videoInfo = AppUtils.parseJson<StreamInfo>(
+            app.get("$apiUrl/api/streaming/assign/$videoId").text
+        )
+        val streamUrl = "${videoInfo.url}/hls/${videoInfo.token}/master.m3u8"
+        callback.invoke(newExtractorLink(
+            source = name,
+            name = name,
+            url = streamUrl,
+            type = ExtractorLinkType.M3U8,
+            initializer = { this.referer = url }
+        ))
+    }
+
+    @Serializable
+    private data class StreamInfo(
+        val url: String,
+        val token: String,
+    )
+}
+
 // framestream.cv embeds are an encrypted JS SPA (CryptoJS bundle);
 // no extractor for now — every video also carries the other servers
 // registered in MangopornPlugin.

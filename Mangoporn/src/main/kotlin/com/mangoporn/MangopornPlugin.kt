@@ -19,9 +19,9 @@ class MangopornPlugin : Plugin() {
 
         // Hosts mangoporn.net embeds (verified live against its
         // data-servers). Upstream families cover most; peeplayer /
-        // streamasia are local (MangopornExtractors), voe.sx uses the
-        // audio-safe MangopornVoe wrapper. framestream.cv (encrypted
-        // JS SPA) has no extractor yet.
+        // streamasia / flyfile are local (MangopornExtractors), voe.sx
+        // uses the audio-safe MangopornVoe wrapper. framestream.cv
+        // (encrypted JS SPA) has no extractor yet.
         registerExtractorAPI(Playmogo())
         registerExtractorAPI(MixDropAg())
         registerExtractorAPI(MangopornSeenSt())
@@ -30,6 +30,7 @@ class MangopornPlugin : Plugin() {
         registerExtractorAPI(MangopornVoe())
         registerExtractorAPI(PeeplayerExtractor())
         registerExtractorAPI(StreamasiaExtractor())
+        registerExtractorAPI(MangopornFlyfile())
 
         this.openSettings = { ctx: Context ->
             MangoAyarlar.showSettingsDialog(ctx as AppCompatActivity) {

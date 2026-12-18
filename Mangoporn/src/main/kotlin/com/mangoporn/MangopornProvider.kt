@@ -35,6 +35,8 @@ class MangopornProvider : MainAPI() {
 
     private val imageHeaders = mapOf("Accept" to "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5")
 
+    private var randomStartPage: Int? = null
+
     override val mainPage
         get() = mainPageOf(
             *(try {
@@ -60,7 +62,12 @@ class MangopornProvider : MainAPI() {
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val dataUrl = request.data
         val url     = if (dataUrl.contains("random", ignoreCase = true)) {
-            val randomPage = Random.nextInt(1, 4931)
+            // Pin the start page on page 1 so scrolling is sequential
+            // instead of re-rolling (and duplicating) on every load.
+            if (page <= 1 || randomStartPage == null) {
+                randomStartPage = Random.nextInt(1, 4931)
+            }
+            val randomPage = minOf(randomStartPage!! + page - 1, 4930)
             "$mainUrl/movies/page/$randomPage/"
         } else if (page == 1) {
             dataUrl
