@@ -21,13 +21,13 @@
     {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/Mangoporn.cs3",
         "status": 1,
-        "version": 3,
+        "version": 5,
         "name": "Mangoporn",
         "internalName": "Mangoporn",
         "authors": [
             "clearpath-mind"
         ],
-        "fileSize": 40377,
+        "fileSize": 43980,
         "repositoryUrl": "https://github.com/clearpath-mind/cs-extensions",
         "language": "en",
         "tvTypes": [
@@ -35,7 +35,7 @@
         ],
         "iconUrl": "https://mangoporn.net/wp-content/uploads/2024/07/mangoporn.net_.png",
         "apiVersion": 1,
-        "fileHash": "sha256-f56cc330d5f4781abfdf6320fcd3dafe5b2d10503eaffbc03f77698b463b7d24"
+        "fileHash": "sha256-d34bbb8aa6da2a1aa3f329edc5ff88eaa6df56ca5a1d01fd093831ffffd7d072"
     },
     {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/Onlyjerk.cs3",
