@@ -311,14 +311,15 @@ class LiveCamRipsProvider : MainAPI() {
         if (posterUrl.isNullOrBlank()) href
         else "$href:livecamrips:${posterUrl.substringAfter("//")}"
 
-    // The site marks cards whose images.livecamrips.to PNG is dead with a
-    // working external fallback (data-failed-thumbs; its ImageFallback JS
-    // swaps to it on error). Poster loading has no onerror, so prefer that
-    // URL when present instead of showing an empty thumb.
+    // Always the server-chosen src. Verified live in a real browser: every
+    // primary thumb loads (including images.livecamrips.to PNGs, given the
+    // cf_clearance cookie our posterHeaders send), while the URLs listed in
+    // data-failed-thumbs are known-dead — the site's ImageFallback.handle
+    // treats that attribute as an already-failed history to skip, never as
+    // a candidate. Its actual fallback chain is: src -> canonical
+    // buildThumb(data-image-base, thumbId) -> data-default-thumb.
     private fun Element.pickPosterUrl(): String? {
         val img = this.selectFirst("img.img-fluid") ?: this.selectFirst("img") ?: return null
-        val fallback = fixUrlNull(img.attr("data-failed-thumbs"))
-        if (!fallback.isNullOrBlank()) return fallback
         return fixUrlNull(img.attr("src"))
     }
 
@@ -392,7 +393,8 @@ class LiveCamRipsProvider : MainAPI() {
             val epTitle = bolum.selectFirst("span.tm-text-gray-light")?.text() ?: return@mapNotNull null
             val epHref = fixUrlNull(bolum.selectFirst("a")?.attr("href")) ?: return@mapNotNull null
             // Episode posters cannot carry headers (no posterHeaders on
-            // Episode), so pickPosterUrl's fallback preference matters most here.
+            // Episode), so images.livecamrips.to episode thumbs may still
+            // hit the CF challenge; external-host thumbs load fine.
             val epPoster = bolum.pickPosterUrl()
             newEpisode(epHref) {
                 this.name = epTitle
