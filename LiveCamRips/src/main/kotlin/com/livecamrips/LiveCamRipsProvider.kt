@@ -1,0 +1,421 @@
+// Ported from Kraptor123/Cs-GizliKeyif LiveCamRips (by kraptor), with the
+// upstream CloudflareKiller interceptor replaced by the EgyDead-style
+// visible WebView solver (see LiveCamCloudflareSolver): requests are plain
+// app.get calls under the WebView User-Agent with the persisted clearance
+// snapshot; a Cloudflare block pops the verification dialog on top and the
+// request is retried with the fresh session. No settings toggle involved.
+
+package com.livecamrips
+
+import android.app.Activity
+import android.content.Context
+import android.webkit.CookieManager
+import android.webkit.WebSettings
+import com.lagradost.api.Log
+import com.lagradost.cloudstream3.*
+import com.lagradost.cloudstream3.LoadResponse.Companion.addActors
+import com.lagradost.cloudstream3.LoadResponse.Companion.addTrailer
+import com.lagradost.cloudstream3.utils.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.Serializable
+import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
+import org.jsoup.nodes.Element
+import java.net.URI
+import java.net.URLEncoder
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.resume
+
+class LiveCamRipsProvider : MainAPI() {
+    override var mainUrl              = "https://livecamrips.to"
+    override var name                 = "LiveCamRips"
+    override val hasMainPage          = true
+    override var lang                 = "en"
+    override val hasQuickSearch       = false
+    override val supportedTypes       = setOf(TvType.NSFW)
+    override var sequentialMainPage   = true
+    override var sequentialMainPageDelay       = 550L
+    override var sequentialMainPageScrollDelay = 550L
+
+    private companion object {
+        const val TAG = "LiveCamRips"
+        const val DEFAULT_USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Mobile Safari/537.36"
+        const val FAILED_SOLVE_COOLDOWN_MS = 15_000L
+    }
+
+    // In-memory site cookies (session cookies plus the solver's clearance).
+    @Volatile
+    private var sessionCookies: Map<String, String> = emptyMap()
+    private val cookieLock = Any()
+
+    @Volatile
+    private var cachedWebViewUa: String? = null
+
+    // Single-flight Cloudflare solving: parallel rows share one dialog.
+    private val cfMutex = Mutex()
+    private val cfSolveEpoch = AtomicLong(0L)
+
+    @Volatile
+    private var lastFailedSolveAtMs: Long = 0L
+
+    // ------------------------------------------------------------------
+    // Cloudflare session handling (EgyDead pattern)
+    // ------------------------------------------------------------------
+
+    private fun resolveActivity(): Activity? {
+        return try {
+            CommonActivity.activity?.takeIf { !it.isFinishing && !it.isDestroyed }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun cleanWebViewUserAgent(rawUa: String): String {
+        return rawUa
+            .replace("; wv)", ")")
+            .replace("Version/4.0 ", "")
+            .replace(" Version/4.0", "")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    private fun resolveWebViewUserAgent(): String {
+        cachedWebViewUa?.let { return it }
+        val ctx: Context? = resolveActivity() ?: LiveCamPrefs.appContext
+        if (ctx != null) {
+            val rawUa = runCatching { WebSettings.getDefaultUserAgent(ctx) }.getOrNull()
+            if (!rawUa.isNullOrBlank()) {
+                val cleaned = cleanWebViewUserAgent(rawUa)
+                if (cleaned.isNotBlank()) {
+                    cachedWebViewUa = cleaned
+                    return cleaned
+                }
+            }
+        }
+        return DEFAULT_USER_AGENT
+    }
+
+    private fun effectiveCookies(url: String, userAgent: String): Map<String, String> {
+        val merged = LinkedHashMap<String, String>()
+        // Persisted clearance snapshot, only replayed under its origin + UA.
+        LiveCamPrefs.savedCloudflareSession()
+            ?.takeIf { it.matches(url, userAgent) }
+            ?.let { session ->
+                LiveCamCookieSession.parseCookieHeader(session.cookieHeader)
+                    .forEach { merged[it.name] = it.value }
+            }
+        merged.putAll(sessionCookies)
+        return merged
+    }
+
+    private fun rememberCookies(cookies: Map<String, String>?) {
+        if (cookies.isNullOrEmpty()) return
+        synchronized(cookieLock) {
+            sessionCookies = sessionCookies + cookies
+        }
+    }
+
+    private fun siteHeaders(userAgent: String, referer: String?): Map<String, String> = buildMap {
+        put("User-Agent", userAgent)
+        put("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+        put("Accept-Language", "en-US,en;q=0.9")
+        if (!referer.isNullOrBlank()) put("Referer", referer)
+    }
+
+    private data class RawPage(val finalUrl: String, val body: String, val code: Int)
+
+    private suspend fun rawGet(url: String, userAgent: String, referer: String?): RawPage {
+        val response = app.get(
+            url,
+            headers = siteHeaders(userAgent, referer),
+            cookies = effectiveCookies(url, userAgent),
+            timeout = 30
+        )
+        rememberCookies(response.cookies)
+        return RawPage(response.url, response.text, response.code)
+    }
+
+    private suspend fun fetchRaw(url: String, referer: String? = null): RawPage {
+        val userAgent = resolveWebViewUserAgent()
+        val epochBefore = cfSolveEpoch.get()
+
+        var raw = rawGet(url, userAgent, referer)
+        if (!LiveCamCloudflareSolver.isCloudflareBlock(raw.code, raw.body)) return raw
+
+        // Confirmed Cloudflare block: show the verification dialog on top
+        // (single-flight), then reuse the cleared session for this request.
+        val solvedHtml = solveCloudflareIfNeeded(url, userAgent, epochBefore)
+        if (!solvedHtml.isNullOrBlank() && LiveCamCloudflareSolver.isValidSiteHtml(200, solvedHtml)) {
+            return RawPage(url, solvedHtml, 200)
+        }
+        raw = rawGet(url, userAgent, referer)
+        return raw
+    }
+
+    private suspend fun fetchDocument(url: String, referer: String? = null): Document {
+        val raw = fetchRaw(url, referer)
+        return Jsoup.parse(raw.body, raw.finalUrl)
+    }
+
+    private suspend fun solveCloudflareIfNeeded(
+        initialUrl: String,
+        userAgent: String,
+        epochBefore: Long
+    ): String? {
+        var directHtml: String? = null
+        cfMutex.withLock {
+            // Another request already completed (or attempted) the solve for us.
+            if (cfSolveEpoch.get() != epochBefore) return@withLock
+            val now = System.currentTimeMillis()
+            if (lastFailedSolveAtMs > 0L && now - lastFailedSolveAtMs < FAILED_SOLVE_COOLDOWN_MS) {
+                return@withLock
+            }
+            val activity = resolveActivity() ?: run {
+                Log.d(TAG, "cloudflare block but no activity to solve with: $initialUrl")
+                return@withLock
+            }
+
+            // Keep the host app's other WebView cookies intact; remove only stale clearance.
+            purgeSiteClearanceCookie(initialUrl)
+
+            Log.d(TAG, "opening cloudflare verification for $initialUrl")
+            val solver = LiveCamCloudflareSolver.solve(activity, initialUrl, userAgent)
+            val cookieValid = LiveCamCookieSession.clearanceValue(solver?.cookies) != null
+            val htmlValid = !solver?.html.isNullOrBlank() &&
+                LiveCamCloudflareSolver.isValidSiteHtml(200, solver?.html.orEmpty())
+
+            if (solver != null && (cookieValid || htmlValid)) {
+                if (cookieValid && !solver.cookies.isNullOrBlank()) {
+                    synchronized(cookieLock) {
+                        val merged = LinkedHashMap(sessionCookies)
+                        LiveCamCookieSession.parseCookieHeader(solver.cookies)
+                            .forEach { merged[it.name] = it.value }
+                        sessionCookies = merged
+                    }
+                    if (!LiveCamPrefs.saveCloudflareSession(solver.cookies, initialUrl, userAgent)) {
+                        Log.d(TAG, "cloudflare verification succeeded, but its session snapshot could not be saved")
+                    }
+                }
+                if (htmlValid) directHtml = solver.html
+                lastFailedSolveAtMs = 0L
+                cfSolveEpoch.incrementAndGet()
+            } else {
+                lastFailedSolveAtMs = System.currentTimeMillis()
+            }
+        }
+        return directHtml
+    }
+
+    /**
+     * Removes only LiveCamRips' old clearance cookie. Clearing the global WebView
+     * cookie jar would sign the user out of unrelated sites in the host app, and
+     * persisted copies can be stale or bound to a different WebView User-Agent.
+     */
+    private suspend fun purgeSiteClearanceCookie(targetUrl: String) {
+        synchronized(cookieLock) {
+            sessionCookies = sessionCookies.filterKeys {
+                !it.equals("cf_clearance", ignoreCase = true)
+            }
+        }
+        LiveCamPrefs.clearStoredCookieCredentials()
+
+        withContext(Dispatchers.Main) {
+            withTimeoutOrNull(4_000L) {
+                suspendCancellableCoroutine<Unit> { cont ->
+                    val cm = runCatching { CookieManager.getInstance() }.getOrNull()
+                    if (cm == null) {
+                        if (cont.isActive) cont.resume(Unit)
+                        return@suspendCancellableCoroutine
+                    }
+                    val host = runCatching { URI(targetUrl).host?.lowercase() }.getOrNull()
+                    if (host.isNullOrBlank()) {
+                        if (cont.isActive) cont.resume(Unit)
+                        return@suspendCancellableCoroutine
+                    }
+                    val rootDomain = host.split('.').takeLast(2).joinToString(".")
+                    val deletions = listOf(
+                        "cf_clearance=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=None",
+                        "cf_clearance=; Max-Age=0; Domain=$rootDomain; Path=/; Secure; HttpOnly; SameSite=None",
+                        "cf_clearance=; Max-Age=0; Domain=.$rootDomain; Path=/; Secure; HttpOnly; SameSite=None"
+                    ).distinct()
+                    val remaining = AtomicInteger(deletions.size)
+                    for (cookie in deletions) {
+                        runCatching {
+                            cm.setCookie(targetUrl, cookie) {
+                                if (remaining.decrementAndGet() == 0 && cont.isActive) {
+                                    runCatching { cm.flush() }
+                                    cont.resume(Unit)
+                                }
+                            }
+                        }.onFailure {
+                            if (remaining.decrementAndGet() == 0 && cont.isActive) cont.resume(Unit)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // MainAPI
+    // ------------------------------------------------------------------
+
+    override val mainPage = mainPageOf(
+        "${mainUrl}/tag/18" to "18",
+        "${mainUrl}/tag/petite"  to "Petite",
+        "${mainUrl}/tag/cute"    to "Cute",
+        "${mainUrl}/tag/couple"  to "Couple",
+        "${mainUrl}/tag/goth"    to "Goth",
+        "${mainUrl}/tag/elegant" to "Elegant",
+        "${mainUrl}/tag/milf"    to "Milf",
+        "${mainUrl}/tag/shy"     to "Shy",
+        "${mainUrl}/tag/latina"  to "Latina",
+    )
+
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
+        val url = if (page == 1) request.data else "${request.data}/$page"
+        val document = fetchDocument(url, referer = "${mainUrl}/")
+        val items = document.select("div.col-xl-3").mapNotNull { it.toMainPageResult() }
+
+        return newHomePageResponse(
+            list = HomePageList(
+                name = request.name,
+                list = items,
+                isHorizontalImages = true
+            )
+        )
+    }
+
+    private fun posterHeaders(): Map<String, String> = mapOf(
+        "Referer" to "${mainUrl}/",
+        "User-Agent" to resolveWebViewUserAgent()
+    )
+
+    private fun Element.toMainPageResult(): SearchResponse? {
+        val title     = this.selectFirst("span.tm-text-gray-light")?.text() ?: return null
+        val href      = fixUrlNull(this.selectFirst("a")?.attr("href")) ?: return null
+        val posterUrl = fixUrlNull(this.selectFirst("img.img-fluid")?.attr("src"))
+
+        val dataString = "$href:livecamrips:${posterUrl?.substringAfter("//")}"
+
+        return newMovieSearchResponse(title, dataString, TvType.NSFW) {
+            this.posterUrl = posterUrl
+            this.posterHeaders = posterHeaders()
+        }
+    }
+
+    override suspend fun search(query: String, page: Int): SearchResponseList {
+        val encodedQuery = URLEncoder.encode(query, "UTF-8")
+        val url = if (page == 1) "${mainUrl}/search/$encodedQuery" else "${mainUrl}/search/$encodedQuery/$page"
+        val document = fetchDocument(url, referer = "${mainUrl}/")
+
+        val results = document.select("div.tm-gallery div.col-12").mapNotNull { it.toSearchResult() }
+
+        return newSearchResponseList(results, hasNext = results.isNotEmpty())
+    }
+
+    private fun Element.toSearchResult(): SearchResponse? {
+        val title     = this.selectFirst("span.tm-text-gray-light")?.text() ?: return null
+        val href      = fixUrlNull(this.selectFirst("a")?.attr("href")) ?: return null
+        val posterUrl = fixUrlNull(this.selectFirst("img")?.attr("src"))
+
+        val dataString = "$href:livecamrips:${posterUrl?.substringAfter("//")}"
+
+        return newMovieSearchResponse(title, dataString, TvType.NSFW) {
+            this.posterUrl = posterUrl
+            this.posterHeaders = posterHeaders()
+        }
+    }
+
+    override suspend fun load(url: String): LoadResponse? {
+        val split = url.split(":livecamrips:")
+        val targetUrl = split[0]
+        val poster = if (split.size > 1) "https://" + split[1] else null
+
+        val document = fetchDocument(targetUrl, referer = targetUrl)
+
+        val title = document.selectFirst("h1")?.text()?.trim() ?: return null
+        val description = document.selectFirst("div.video-caption p")?.text()
+        var recommendations = document.select("div.col-xl-3").mapNotNull { it.toRecommendationResult() }
+        if (recommendations.isEmpty()) {
+            val relatedUrl = document.selectFirst("div#related-videos")?.attr("data-related-url")?.ifBlank { null }
+            if (relatedUrl != null) {
+                recommendations = runCatching {
+                    val relatedBody = fetchRaw(fixUrl(relatedUrl), referer = targetUrl).body
+                    val relatedHtml = AppUtils.tryParseJson<RelatedResponse>(relatedBody)?.html
+                    relatedHtml?.let {
+                        Jsoup.parse(it).select("div.col-xl-3").mapNotNull { el -> el.toMainPageResult() }
+                    }
+                }.getOrNull() ?: emptyList()
+            }
+        }
+        val actors = document.select("span.valor a").map { Actor(it.text()) }
+        val tags = document.select("div.video-caption a").map { it.text() }
+        val trailer = Regex("""embed\/(.*)\?rel""").find(document.html())?.groupValues?.get(1)?.let { "https://www.youtube.com/embed/$it" }
+
+        val isModelPage = targetUrl.contains("/model/")
+
+        val episodes = document.select("div.tm-gallery div.col-12").mapNotNull { bolum ->
+            val epTitle = bolum.selectFirst("span.tm-text-gray-light")?.text() ?: return@mapNotNull null
+            val epHref = fixUrlNull(bolum.selectFirst("a")?.attr("href")) ?: return@mapNotNull null
+            newEpisode(epHref) {
+                this.name = epTitle
+                this.posterUrl = fixUrlNull(bolum.selectFirst("img")?.attr("src"))
+            }
+        }
+
+        return if (isModelPage) {
+            newTvSeriesLoadResponse(title, targetUrl, TvType.NSFW, episodes) {
+                this.posterUrl = poster
+                this.plot = description
+                this.recommendations = recommendations
+                this.tags = tags
+                addActors(actors)
+                addTrailer(trailer)
+            }
+        } else {
+            newMovieLoadResponse(title, targetUrl, TvType.NSFW, targetUrl) {
+                this.posterUrl = poster
+                this.plot = description
+                this.recommendations = recommendations
+                this.tags = tags
+                addActors(actors)
+                addTrailer(trailer)
+            }
+        }
+    }
+
+    private fun Element.toRecommendationResult(): SearchResponse? {
+        val title     = this.selectFirst("div:nth-child(2) > a:nth-child(1) > span")?.text() ?: return null
+        val href      = fixUrlNull(this.selectFirst("a")?.attr("href")) ?: return null
+        val posterUrl = fixUrlNull(this.selectFirst("img")?.attr("src"))
+
+        val dataString = "$href:livecamrips:${posterUrl?.substringAfter("//")}"
+
+        return newMovieSearchResponse(title, dataString, TvType.NSFW) {
+            this.posterUrl = posterUrl
+            this.posterHeaders = posterHeaders()
+        }
+    }
+
+    override suspend fun loadLinks(data: String, isCasting: Boolean, subtitleCallback: (SubtitleFile) -> Unit, callback: (ExtractorLink) -> Unit): Boolean {
+        val document = fetchDocument(data, referer = data)
+
+        val iframe = document.selectFirst("iframe.embed-responsive-item")?.attr("src") ?: return false
+
+        val fixedIframe = if (iframe.contains("mdzsmutpcvykb")) iframe.replace("mdzsmutpcvykb.net", "mixdrop.my") else iframe
+
+        loadExtractor(fixedIframe, referer = "${mainUrl}/", subtitleCallback, callback)
+        return true
+    }
+
+    @Serializable
+    private data class RelatedResponse(val html: String? = null)
+}
