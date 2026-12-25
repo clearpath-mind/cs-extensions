@@ -267,16 +267,14 @@ class LiveCamRipsProvider : MainAPI() {
     // MainAPI
     // ------------------------------------------------------------------
 
+    // The site's own category filters (verified against category pages:
+    // page 1 is the bare /category/<Name>, page N is /category/<Name>/N).
     override val mainPage = mainPageOf(
-        "${mainUrl}/tag/18" to "18",
-        "${mainUrl}/tag/petite"  to "Petite",
-        "${mainUrl}/tag/cute"    to "Cute",
-        "${mainUrl}/tag/couple"  to "Couple",
-        "${mainUrl}/tag/goth"    to "Goth",
-        "${mainUrl}/tag/elegant" to "Elegant",
-        "${mainUrl}/tag/milf"    to "Milf",
-        "${mainUrl}/tag/shy"     to "Shy",
-        "${mainUrl}/tag/latina"  to "Latina",
+        "${mainUrl}/category/Featured" to "Featured",
+        "${mainUrl}/category/All"      to "All",
+        "${mainUrl}/category/Couple"   to "Couple",
+        "${mainUrl}/category/Female"   to "Female",
+        "${mainUrl}/category/Trans"    to "Trans",
     )
 
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
@@ -293,17 +291,32 @@ class LiveCamRipsProvider : MainAPI() {
         )
     }
 
-    private fun posterHeaders(): Map<String, String> = mapOf(
-        "Referer" to "${mainUrl}/",
-        "User-Agent" to resolveWebViewUserAgent()
-    )
+    // Thumbnails on images.livecamrips.to sit behind the same Cloudflare
+    // zone as the site (403 cf-mitigated challenge without clearance), so
+    // poster requests must carry the session cookies — cf_clearance under
+    // the same WebView UA it was issued to — like the browser does.
+    private fun posterHeaders(): Map<String, String> {
+        val userAgent = resolveWebViewUserAgent()
+        val cookies = effectiveCookies(mainUrl, userAgent)
+        return buildMap {
+            put("Referer", "${mainUrl}/")
+            put("User-Agent", userAgent)
+            if (cookies.isNotEmpty()) {
+                put("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
+            }
+        }
+    }
+
+    private fun dataStringWithPoster(href: String, posterUrl: String?): String =
+        if (posterUrl.isNullOrBlank()) href
+        else "$href:livecamrips:${posterUrl.substringAfter("//")}"
 
     private fun Element.toMainPageResult(): SearchResponse? {
         val title     = this.selectFirst("span.tm-text-gray-light")?.text() ?: return null
         val href      = fixUrlNull(this.selectFirst("a")?.attr("href")) ?: return null
         val posterUrl = fixUrlNull(this.selectFirst("img.img-fluid")?.attr("src"))
 
-        val dataString = "$href:livecamrips:${posterUrl?.substringAfter("//")}"
+        val dataString = dataStringWithPoster(href, posterUrl)
 
         return newMovieSearchResponse(title, dataString, TvType.NSFW) {
             this.posterUrl = posterUrl
@@ -326,7 +339,7 @@ class LiveCamRipsProvider : MainAPI() {
         val href      = fixUrlNull(this.selectFirst("a")?.attr("href")) ?: return null
         val posterUrl = fixUrlNull(this.selectFirst("img")?.attr("src"))
 
-        val dataString = "$href:livecamrips:${posterUrl?.substringAfter("//")}"
+        val dataString = dataStringWithPoster(href, posterUrl)
 
         return newMovieSearchResponse(title, dataString, TvType.NSFW) {
             this.posterUrl = posterUrl
@@ -337,7 +350,9 @@ class LiveCamRipsProvider : MainAPI() {
     override suspend fun load(url: String): LoadResponse? {
         val split = url.split(":livecamrips:")
         val targetUrl = split[0]
-        val poster = if (split.size > 1) "https://" + split[1] else null
+        val poster = split.getOrNull(1)
+            ?.takeIf { it.isNotBlank() && it != "null" }
+            ?.let { "https://$it" }
 
         val document = fetchDocument(targetUrl, referer = targetUrl)
 
@@ -365,15 +380,27 @@ class LiveCamRipsProvider : MainAPI() {
         val episodes = document.select("div.tm-gallery div.col-12").mapNotNull { bolum ->
             val epTitle = bolum.selectFirst("span.tm-text-gray-light")?.text() ?: return@mapNotNull null
             val epHref = fixUrlNull(bolum.selectFirst("a")?.attr("href")) ?: return@mapNotNull null
+            val img = bolum.selectFirst("img")
+            val epSrc = img?.let { fixUrlNull(it.attr("src")) }
+            // Episode posters cannot carry headers (no posterHeaders on
+            // Episode), so images.livecamrips.to thumbs would hit the CF
+            // challenge; prefer the card's external data-failed-thumbs
+            // fallback for those when the site provides one.
+            val epPoster = if (epSrc != null && epSrc.contains("images.livecamrips.to")) {
+                img?.let { fixUrlNull(it.attr("data-failed-thumbs")) } ?: epSrc
+            } else {
+                epSrc
+            }
             newEpisode(epHref) {
                 this.name = epTitle
-                this.posterUrl = fixUrlNull(bolum.selectFirst("img")?.attr("src"))
+                this.posterUrl = epPoster
             }
         }
 
         return if (isModelPage) {
             newTvSeriesLoadResponse(title, targetUrl, TvType.NSFW, episodes) {
                 this.posterUrl = poster
+                this.posterHeaders = posterHeaders()
                 this.plot = description
                 this.recommendations = recommendations
                 this.tags = tags
@@ -383,6 +410,7 @@ class LiveCamRipsProvider : MainAPI() {
         } else {
             newMovieLoadResponse(title, targetUrl, TvType.NSFW, targetUrl) {
                 this.posterUrl = poster
+                this.posterHeaders = posterHeaders()
                 this.plot = description
                 this.recommendations = recommendations
                 this.tags = tags
@@ -397,7 +425,7 @@ class LiveCamRipsProvider : MainAPI() {
         val href      = fixUrlNull(this.selectFirst("a")?.attr("href")) ?: return null
         val posterUrl = fixUrlNull(this.selectFirst("img")?.attr("src"))
 
-        val dataString = "$href:livecamrips:${posterUrl?.substringAfter("//")}"
+        val dataString = dataStringWithPoster(href, posterUrl)
 
         return newMovieSearchResponse(title, dataString, TvType.NSFW) {
             this.posterUrl = posterUrl
