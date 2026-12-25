@@ -17,6 +17,9 @@ import com.lagradost.cloudstream3.LoadResponse.Companion.addActors
 import com.lagradost.cloudstream3.LoadResponse.Companion.addTrailer
 import com.lagradost.cloudstream3.utils.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -280,7 +283,7 @@ class LiveCamRipsProvider : MainAPI() {
     override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse {
         val url = if (page == 1) request.data else "${request.data}/$page"
         val document = fetchDocument(url, referer = "${mainUrl}/")
-        val items = document.select("div.col-xl-3").mapNotNull { it.toMainPageResult() }
+        val items = document.select("div.col-xl-3").mapParallel { toMainPageResult() }
 
         return newHomePageResponse(
             list = HomePageList(
@@ -311,19 +314,57 @@ class LiveCamRipsProvider : MainAPI() {
         if (posterUrl.isNullOrBlank()) href
         else "$href:livecamrips:${posterUrl.substringAfter("//")}"
 
-    // Always the server-chosen src. Verified live in a real browser: every
-    // primary thumb loads (including images.livecamrips.to PNGs, given the
-    // cf_clearance cookie our posterHeaders send), while the URLs listed in
-    // data-failed-thumbs are known-dead — the site's ImageFallback.handle
-    // treats that attribute as an already-failed history to skip, never as
-    // a candidate. Its actual fallback chain is: src -> canonical
+    // Poster selection mirrors the site's ImageFallback.handle chain
+    // (verified live in a real browser): src -> canonical
     // buildThumb(data-image-base, thumbId) -> data-default-thumb.
-    private fun Element.pickPosterUrl(): String? {
+    // data-failed-thumbs is an already-failed history to skip, never a
+    // candidate. images.livecamrips.to primaries are trusted as-is (our
+    // posterHeaders carry the cf_clearance they need; replay verified).
+    // External primaries intermittently fail in-app (dead/slow CDN files —
+    // e.g. e15.uqload.vc thumbs that load in a browser via the JS fallback
+    // but leave empty posters here), so probe them and substitute the
+    // canonical PNG, exactly like the site's JS does on error.
+    private fun Element.pickSrcUrl(): String? {
         val img = this.selectFirst("img.img-fluid") ?: this.selectFirst("img") ?: return null
         return fixUrlNull(img.attr("src"))
     }
 
-    private fun Element.toMainPageResult(): SearchResponse? {
+    private suspend fun probeImage(url: String): Boolean {
+        return try {
+            val userAgent = resolveWebViewUserAgent()
+            val cookies = if (url.contains("livecamrips.to")) effectiveCookies(mainUrl, userAgent) else emptyMap()
+            val response = app.get(
+                url,
+                headers = mapOf("User-Agent" to userAgent, "Referer" to "${mainUrl}/"),
+                cookies = cookies,
+                timeout = 8
+            )
+            val contentType = response.headers["Content-Type"] ?: response.headers["content-type"]
+            response.code in 200..299 && (contentType == null || contentType.startsWith("image/"))
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private suspend fun Element.pickPosterUrl(): String? {
+        val img = this.selectFirst("img.img-fluid") ?: this.selectFirst("img") ?: return null
+        val src = fixUrlNull(img.attr("src")) ?: return null
+        if (src.contains("images.livecamrips.to")) return src
+        if (probeImage(src)) return src
+        val canonical = img.attr("data-image-base")?.trimEnd('/')?.let { base ->
+            img.attr("data-thumb-id")?.toLongOrNull()?.let { thumbId -> "$base/${thumbId / 10000}/$thumbId.png" }
+        }
+        if (canonical != null && canonical != src && probeImage(canonical)) return fixUrlNull(canonical)
+        val defaultThumb = fixUrlNull(img.attr("data-default-thumb"))
+        if (!defaultThumb.isNullOrBlank() && defaultThumb != src) return defaultThumb
+        return src
+    }
+
+    // Card mapping probes thumbnails; run cards in parallel per row/page.
+    private suspend fun List<Element>.mapParallel(block: suspend Element.() -> SearchResponse?): List<SearchResponse> =
+        coroutineScope { map { el -> async { el.block() } }.awaitAll().filterNotNull() }
+
+    private suspend fun Element.toMainPageResult(): SearchResponse? {
         val title     = this.selectFirst("span.tm-text-gray-light")?.text() ?: return null
         val href      = fixUrlNull(this.selectFirst("a")?.attr("href")) ?: return null
         val posterUrl = pickPosterUrl()
@@ -341,12 +382,12 @@ class LiveCamRipsProvider : MainAPI() {
         val url = if (page == 1) "${mainUrl}/search/$encodedQuery" else "${mainUrl}/search/$encodedQuery/$page"
         val document = fetchDocument(url, referer = "${mainUrl}/")
 
-        val results = document.select("div.tm-gallery div.col-12").mapNotNull { it.toSearchResult() }
+        val results = document.select("div.tm-gallery div.col-12").mapParallel { toSearchResult() }
 
         return newSearchResponseList(results, hasNext = results.isNotEmpty())
     }
 
-    private fun Element.toSearchResult(): SearchResponse? {
+    private suspend fun Element.toSearchResult(): SearchResponse? {
         val title     = this.selectFirst("span.tm-text-gray-light")?.text() ?: return null
         val href      = fixUrlNull(this.selectFirst("a")?.attr("href")) ?: return null
         val posterUrl = pickPosterUrl()
@@ -370,17 +411,21 @@ class LiveCamRipsProvider : MainAPI() {
 
         val title = document.selectFirst("h1")?.text()?.trim() ?: return null
         val description = document.selectFirst("div.video-caption p")?.text()
-        var recommendations = document.select("div.col-xl-3").mapNotNull { it.toRecommendationResult() }
+        var recommendations = document.select("div.col-xl-3").mapParallel { toRecommendationResult() }
         if (recommendations.isEmpty()) {
             val relatedUrl = document.selectFirst("div#related-videos")?.attr("data-related-url")?.ifBlank { null }
             if (relatedUrl != null) {
-                recommendations = runCatching {
+                recommendations = try {
                     val relatedBody = fetchRaw(fixUrl(relatedUrl), referer = targetUrl).body
                     val relatedHtml = AppUtils.tryParseJson<RelatedResponse>(relatedBody)?.html
-                    relatedHtml?.let {
-                        Jsoup.parse(it).select("div.col-xl-3").mapNotNull { el -> el.toMainPageResult() }
+                    if (relatedHtml != null) {
+                        Jsoup.parse(relatedHtml).select("div.col-xl-3").mapParallel { toMainPageResult() }
+                    } else {
+                        emptyList()
                     }
-                }.getOrNull() ?: emptyList()
+                } catch (e: Exception) {
+                    emptyList()
+                }
             }
         }
         val actors = document.select("span.valor a").map { Actor(it.text()) }
@@ -395,7 +440,7 @@ class LiveCamRipsProvider : MainAPI() {
             // Episode posters cannot carry headers (no posterHeaders on
             // Episode), so images.livecamrips.to episode thumbs may still
             // hit the CF challenge; external-host thumbs load fine.
-            val epPoster = bolum.pickPosterUrl()
+            val epPoster = bolum.pickSrcUrl()
             newEpisode(epHref) {
                 this.name = epTitle
                 this.posterUrl = epPoster
@@ -425,7 +470,7 @@ class LiveCamRipsProvider : MainAPI() {
         }
     }
 
-    private fun Element.toRecommendationResult(): SearchResponse? {
+    private suspend fun Element.toRecommendationResult(): SearchResponse? {
         val title     = this.selectFirst("div:nth-child(2) > a:nth-child(1) > span")?.text() ?: return null
         val href      = fixUrlNull(this.selectFirst("a")?.attr("href")) ?: return null
         val posterUrl = pickPosterUrl()
