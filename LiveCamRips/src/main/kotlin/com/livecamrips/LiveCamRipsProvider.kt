@@ -311,10 +311,21 @@ class LiveCamRipsProvider : MainAPI() {
         if (posterUrl.isNullOrBlank()) href
         else "$href:livecamrips:${posterUrl.substringAfter("//")}"
 
+    // The site marks cards whose images.livecamrips.to PNG is dead with a
+    // working external fallback (data-failed-thumbs; its ImageFallback JS
+    // swaps to it on error). Poster loading has no onerror, so prefer that
+    // URL when present instead of showing an empty thumb.
+    private fun Element.pickPosterUrl(): String? {
+        val img = this.selectFirst("img.img-fluid") ?: this.selectFirst("img") ?: return null
+        val fallback = fixUrlNull(img.attr("data-failed-thumbs"))
+        if (!fallback.isNullOrBlank()) return fallback
+        return fixUrlNull(img.attr("src"))
+    }
+
     private fun Element.toMainPageResult(): SearchResponse? {
         val title     = this.selectFirst("span.tm-text-gray-light")?.text() ?: return null
         val href      = fixUrlNull(this.selectFirst("a")?.attr("href")) ?: return null
-        val posterUrl = fixUrlNull(this.selectFirst("img.img-fluid")?.attr("src"))
+        val posterUrl = pickPosterUrl()
 
         val dataString = dataStringWithPoster(href, posterUrl)
 
@@ -337,7 +348,7 @@ class LiveCamRipsProvider : MainAPI() {
     private fun Element.toSearchResult(): SearchResponse? {
         val title     = this.selectFirst("span.tm-text-gray-light")?.text() ?: return null
         val href      = fixUrlNull(this.selectFirst("a")?.attr("href")) ?: return null
-        val posterUrl = fixUrlNull(this.selectFirst("img")?.attr("src"))
+        val posterUrl = pickPosterUrl()
 
         val dataString = dataStringWithPoster(href, posterUrl)
 
@@ -380,17 +391,9 @@ class LiveCamRipsProvider : MainAPI() {
         val episodes = document.select("div.tm-gallery div.col-12").mapNotNull { bolum ->
             val epTitle = bolum.selectFirst("span.tm-text-gray-light")?.text() ?: return@mapNotNull null
             val epHref = fixUrlNull(bolum.selectFirst("a")?.attr("href")) ?: return@mapNotNull null
-            val img = bolum.selectFirst("img")
-            val epSrc = img?.let { fixUrlNull(it.attr("src")) }
             // Episode posters cannot carry headers (no posterHeaders on
-            // Episode), so images.livecamrips.to thumbs would hit the CF
-            // challenge; prefer the card's external data-failed-thumbs
-            // fallback for those when the site provides one.
-            val epPoster = if (epSrc != null && epSrc.contains("images.livecamrips.to")) {
-                img?.let { fixUrlNull(it.attr("data-failed-thumbs")) } ?: epSrc
-            } else {
-                epSrc
-            }
+            // Episode), so pickPosterUrl's fallback preference matters most here.
+            val epPoster = bolum.pickPosterUrl()
             newEpisode(epHref) {
                 this.name = epTitle
                 this.posterUrl = epPoster
@@ -423,7 +426,7 @@ class LiveCamRipsProvider : MainAPI() {
     private fun Element.toRecommendationResult(): SearchResponse? {
         val title     = this.selectFirst("div:nth-child(2) > a:nth-child(1) > span")?.text() ?: return null
         val href      = fixUrlNull(this.selectFirst("a")?.attr("href")) ?: return null
-        val posterUrl = fixUrlNull(this.selectFirst("img")?.attr("src"))
+        val posterUrl = pickPosterUrl()
 
         val dataString = dataStringWithPoster(href, posterUrl)
 
