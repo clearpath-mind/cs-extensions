@@ -19,6 +19,25 @@
         "fileHash": "sha256-c4cd33be55e6ebfaf26ec63e1df2cafb1414db4a5694cf6c1bb51a94388d298e"
     },
     {
+        "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/LiveCamRips.cs3",
+        "status": 1,
+        "version": 1,
+        "name": "LiveCamRips",
+        "internalName": "LiveCamRips",
+        "authors": [
+            "clearpath-mind"
+        ],
+        "fileSize": 61688,
+        "repositoryUrl": "https://github.com/clearpath-mind/cs-extensions",
+        "language": "en",
+        "tvTypes": [
+            "NSFW"
+        ],
+        "iconUrl": "https://t3.gstatic.com/faviconV2?client=SOCIAL&type=FAVICON&fallback_opts=TYPE,SIZE,URL&url=https://livecamrips.to&size=128",
+        "apiVersion": 1,
+        "fileHash": "sha256-1a5219897397248e3d1937dad9ea07adcfab429148b8fa91ac0d08987c622b71"
+    },
+    {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/Mangoporn.cs3",
         "status": 1,
         "version": 6,
