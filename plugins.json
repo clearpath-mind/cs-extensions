@@ -116,13 +116,13 @@
     {
         "url": "https://raw.githubusercontent.com/clearpath-mind/cs-extensions/builds/YacineTV.cs3",
         "status": 1,
-        "version": 32,
+        "version": 33,
         "name": "YacineTV",
         "internalName": "YacineTV",
         "authors": [
             "clearpath-mind"
         ],
-        "fileSize": 88269,
+        "fileSize": 88230,
         "repositoryUrl": "https://github.com/clearpath-mind/cs-extensions",
         "language": "ar",
         "tvTypes": [
@@ -130,6 +130,6 @@
         ],
         "iconUrl": "https://yt3.googleusercontent.com/ulm35tweg3do5istps0TgCjMmJSVczGUL2NIrXMwI1DDRi5ty29BIzQSUHVgqZN5CSo1PHhiA6M=s900-c-k-c0x00ffffff-no-rj",
         "apiVersion": 1,
-        "fileHash": "sha256-fa79f6043ecea5db660080075a47badade48d96f7987a7e7197e8f6990ea47e6"
+        "fileHash": "sha256-f6bdf644d97cd1c0fa9fa065fea8e64c1b363a69459ed942a27ec4f14a9755ba"
     }
 ]
