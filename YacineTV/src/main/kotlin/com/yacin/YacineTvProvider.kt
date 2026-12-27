@@ -37,13 +37,13 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 class YacineTvProvider : MainAPI() {
-    override var mainUrl = "https://def90.ycnapi.com/api"
+    override var mainUrl = "https://de886776.ycnapi.com/api"
     // API hosts rotate. The app publishes the current one in Firebase Remote
     // Config ("defaults"); retired hosts either answer Cloudflare 403
     // "Attention Required" or drop their DNS record, which used to leave
     // Today's Matches empty (Oct 2026: def -> def67; Nov 2026: def67 ->
-    // def111; Dec 2026: def111 -> def90, and each older name stopped
-    // resolving).
+    // def111; Dec 2026: def111 -> def90; as of the audit the current host
+    // is de886776).
 
     override var name = "YacineTV"
     override val hasMainPage = true
@@ -146,25 +146,26 @@ class YacineTvProvider : MainAPI() {
     }
 
     // ---- Rotating API host (Firebase Remote Config) -----------------------
-    // Public mobile-client identifiers shipped in the Yacine APK
-    // (ver3.ycntivi.ofg), not user credentials: they only read the same
-    // public Remote Config the Android app uses to rotate its API host.
-    private val firebaseProjectNumber = "692330584196"
+    // Public mobile-client identifiers from the Yacine APK
+    // (com.ytv.pronew / 5088D66753061B1B1D7698E91EDADB4DE2C378D7),
+    // not user credentials: they only read the same public Remote Config
+    // the Android app uses to rotate its API host.
+    private val firebaseProjectId = "ycntv-7a08e"
     private val firebaseApiKey = "AIzaSyDRKL14PPiXzk7qNUNLgV2IsjasxNpWLeU"
-    private val firebaseAppId = "1:692330584196:android:68ea9f0c920aa17904cad1"
-    private val androidPackage = "ver3.ycntivi.ofg"
+    private val rcPackage = "com.ytv.pronew"
+    private val rcCert = "5088D66753061B1B1D7698E91EDADB4DE2C378D7"
     private val hostTtlMs = 6 * 60 * 60_000L
     private val hostRetryMs = 30_000L
 
     // API roots; the mandatory /api prefix is added in apiHosts()
-    // (https://def90.ycnapi.com/events is a 404, /api/events is not).
-    // Dec 2026 audit: def111 stopped resolving in DNS (def67/def too), and
-    // deft.yacinelive.com is a parked domain, so Remote Config discovery is
-    // the real source of truth; this entry only lets a cold start skip the
-    // Firebase round trip (it now answers 403 to non-okhttp UAs, so the
-    // okhttp UA in tryHosts() is load-bearing).
+    // (https://de886776.ycnapi.com/events is a 404, /api/events is not).
+    // Dec 2026 audit: older names (def111/def67/def/def90) stopped
+    // resolving in DNS; the current one is de886776. Remote Config
+    // discovery is the real source of truth; this entry only lets a cold
+    // start skip the Firebase round trip (it now answers 403 to
+    // non-okhttp UAs, so the okhttp UA in tryHosts() is load-bearing).
     private val fallbackHosts = listOf(
-        "https://def90.ycnapi.com",
+        "https://de886776.ycnapi.com",
     )
 
     @Volatile private var discoveredHost: String? = null
@@ -184,31 +185,28 @@ class YacineTvProvider : MainAPI() {
         try {
             val payload = """
                 {
-                  "appInstanceId": "${UUID.randomUUID().toString().replace("-", "")}",
-                  "appInstanceIdToken": "",
-                  "appId": "$firebaseAppId",
-                  "countryCode": "US",
-                  "languageCode": "en-US",
-                  "platformVersion": "34",
-                  "timeZone": "UTC",
-                  "appVersion": "3.1",
-                  "appBuild": "4",
-                  "packageName": "$androidPackage",
-                  "sdkVersion": "21.6.2",
-                  "analyticsUserProperties": {}
+                  "app_id": "1:692330584196:android:df021404468b881f04cad1",
+                  "package_name": "$rcPackage",
+                  "language_code": "en",
+                  "platform_version": "14",
+                  "sdk_version": "22.0.0",
+                  "app_version": "15.0",
+                  "app_instance_id": "${UUID.randomUUID().toString().replace("-", "")}",
+                  "time_zone": "Africa/Douala"
                 }
             """.trimIndent()
             val request = Request.Builder()
-                .url("https://firebaseremoteconfig.googleapis.com/v1/projects/$firebaseProjectNumber/namespaces/firebase:fetch")
+                .url("https://firebaseremoteconfig.googleapis.com/v1/projects/$firebaseProjectId/namespaces/firebase:fetch?key=$firebaseApiKey")
                 .post(payload.toRequestBody("application/json".toMediaType()))
                 .header("Content-Type", "application/json")
-                // Explicit: Firebase 403s the fetch for non-okhttp UAs, and
-                // the OkHttp default UA is version-dependent.
+                // The API key goes in the URL (?key=): the header form is
+                // rejected with 403 PERMISSION_DENIED for this key.
+                // The remaining headers are the ones the real Yacine
+                // client sends (Firebase API-key restrictions check the
+                // calling Android app).
                 .header("User-Agent", "okhttp/4.12.0")
-                .header("Accept", "application/json")
-                .header("X-Android-Package", androidPackage)
-                .header("X-Goog-Api-Key", firebaseApiKey)
-                .header("X-Google-GFE-Can-Retry", "yes")
+                .header("X-Android-Package", rcPackage)
+                .header("X-Android-Cert", rcCert)
                 .build()
             firebaseClient.newCall(request).execute().use { res ->
                 if (!res.isSuccessful) return@withContext null
@@ -223,7 +221,7 @@ class YacineTvProvider : MainAPI() {
         } catch (_: Exception) { null }
     }
 
-    /** Remote Config publishes a bare origin ("def90.ycnapi.com"), while
+    /** Remote Config publishes a bare origin ("de886776.ycnapi.com"), while
      *  every endpoint lives under /api. Keeping the suffix here (not in
      *  join(), which also resolves page-relative m3u8/iframe URLs) is
      *  what v22 missed: it requested /events and got the origin's 404. */
