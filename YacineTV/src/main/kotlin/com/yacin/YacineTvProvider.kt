@@ -170,6 +170,11 @@ class YacineTvProvider : MainAPI() {
     )
 
     @Volatile private var discoveredHost: String? = null
+    // Remote Config "tv_defaults": stable TV-app host on a separate domain.
+    // Tried only after "defaults" fails (31 Dec 2026: phone app and plugin
+    // both empty on a Cloudflare-blocked network while datacenter probes
+    // showed defaults hosts rotating per-minute and 403ing).
+    @Volatile private var discoveredTvHost: String? = null
     @Volatile private var hostCheckedAt: Long = 0L
 
     private val firebaseClient = OkHttpClient.Builder()
@@ -213,11 +218,14 @@ class YacineTvProvider : MainAPI() {
                 if (!res.isSuccessful) return@withContext null
                 val body = res.body?.string().orEmpty()
                 if (body.isBlank()) return@withContext null
-                val host = parseJson<FirebaseEntries>(body).entries
-                    ?.get("defaults")?.trim()?.takeIf { it.isNotBlank() }
-                    ?: return@withContext null
-                val origin = if (host.startsWith("http")) host else "https://$host"
-                origin.trimEnd('/')
+                val entries = parseJson<FirebaseEntries>(body).entries
+                fun originOf(key: String): String? {
+                    val h = entries?.get(key)?.trim()?.takeIf { it.isNotBlank() }
+                        ?: return null
+                    return (if (h.startsWith("http")) h else "https://$h").trimEnd('/')
+                }
+                discoveredTvHost = originOf("tv_defaults")
+                originOf("defaults") ?: return@withContext null
             }
         } catch (_: Exception) { null }
     }
@@ -240,7 +248,7 @@ class YacineTvProvider : MainAPI() {
             hostCheckedAt = now
             discoverHost()?.let { discoveredHost = it }
         }
-        return (listOfNotNull(discoveredHost) + fallbackHosts)
+        return (listOfNotNull(discoveredHost, discoveredTvHost) + fallbackHosts)
             .map { apiBase(it) }
             .distinct()
     }
@@ -250,6 +258,7 @@ class YacineTvProvider : MainAPI() {
      *  origin for the whole 6h TTL. */
     private fun invalidateHost() {
         discoveredHost = null
+        discoveredTvHost = null
         hostCheckedAt = 0L
     }
 
@@ -275,7 +284,7 @@ class YacineTvProvider : MainAPI() {
         invalidateHost()
         discoverHost()?.let { discoveredHost = it }
         hostCheckedAt = System.currentTimeMillis()
-        if (discoveredHost == null) return null
+        if (discoveredHost == null && discoveredTvHost == null) return null
         return tryHosts(path)
     }
 
