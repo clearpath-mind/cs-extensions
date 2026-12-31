@@ -33,9 +33,13 @@ jobs:
            {"Content-Type":"application/json","User-Agent":"okhttp/4.12.0","X-Android-Package":"com.ytv.pronew","X-Android-Cert":"5088D66753061B1B1D7698E91EDADB4DE2C378D7"}, json.dumps(payload).encode())
           entries=json.loads(body).get("entries",{}) if code==200 else {}
           print("RC code:",code,"defaults:",entries.get("defaults"),"tv_defaults:",entries.get("tv_defaults"),"bootstrap:",entries.get("bootstrap_host"))
+          import socket
           hosts=[]
-          for h in (entries.get("defaults"), entries.get("tv_defaults"), "de263320.ycnapi.com"):
+          for h in (entries.get("bootstrap_host"), entries.get("defaults"), entries.get("tv_defaults"), "de263320.ycnapi.com", "de985643.ycnapi.com"):
               if h and h not in hosts: hosts.append(h)
+          for h in hosts:
+              try: print("DNS",h,socket.gethostbyname_ex(h)[2][:3])
+              except Exception as e: print("DNS",h,"FAIL",e)
           now=int(time.time()); print("now:",now,datetime.datetime.fromtimestamp(now,datetime.timezone.utc).isoformat())
           def getjson(host,path):
               for scheme in ("https","http"):
@@ -45,6 +49,7 @@ jobs:
                   print(f"{scheme}://{host}/api/{path} code={c} t={'Y' if t else 'N'} len={len(b)} decryptOK={ok}")
                   if ok: return json.loads(dec)
                   if c==200: print("  rawhead:",repr(b[:100]),"dechead:",repr(dec[:100]))
+                  if c is None: print("  err:",repr(b[:200]))
               return None
           for host in hosts:
               ev=getjson(host,"events")
