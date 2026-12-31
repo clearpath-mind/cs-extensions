@@ -37,13 +37,13 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 class YacineTvProvider : MainAPI() {
-    override var mainUrl = "https://de886776.ycnapi.com/api"
+    override var mainUrl = "https://de263320.ycnapi.com/api"
     // API hosts rotate. The app publishes the current one in Firebase Remote
     // Config ("defaults"); retired hosts either answer Cloudflare 403
     // "Attention Required" or drop their DNS record, which used to leave
     // Today's Matches empty (Oct 2026: def -> def67; Nov 2026: def67 ->
-    // def111; Dec 2026: def111 -> def90; as of the audit the current host
-    // is de886776).
+    // def111; Dec 2026: def111 -> def90 -> de886776; 31 Dec 2026 audit:
+    // de886776 -> de263320, de886776 DNS no longer resolves).
 
     override var name = "YacineTV"
     override val hasMainPage = true
@@ -158,14 +158,15 @@ class YacineTvProvider : MainAPI() {
     private val hostRetryMs = 30_000L
 
     // API roots; the mandatory /api prefix is added in apiHosts()
-    // (https://de886776.ycnapi.com/events is a 404, /api/events is not).
-    // Dec 2026 audit: older names (def111/def67/def/def90) stopped
-    // resolving in DNS; the current one is de886776. Remote Config
-    // discovery is the real source of truth; this entry only lets a cold
-    // start skip the Firebase round trip (it now answers 403 to
-    // non-okhttp UAs, so the okhttp UA in tryHosts() is load-bearing).
+    // (https://de263320.ycnapi.com/events is a 404, /api/events is not).
+    // 31 Dec 2026 audit: older names (def111/def67/def/def90/de886776)
+    // stopped resolving in DNS; the current one is de263320 (Remote
+    // Config "defaults"). Remote Config discovery is the real source of
+    // truth; this entry only lets a cold start skip the Firebase round
+    // trip (it now answers 403 to non-okhttp UAs, so the okhttp UA in
+    // tryHosts() is load-bearing).
     private val fallbackHosts = listOf(
-        "https://de886776.ycnapi.com",
+        "https://de263320.ycnapi.com",
     )
 
     @Volatile private var discoveredHost: String? = null
@@ -221,7 +222,7 @@ class YacineTvProvider : MainAPI() {
         } catch (_: Exception) { null }
     }
 
-    /** Remote Config publishes a bare origin ("de886776.ycnapi.com"), while
+    /** Remote Config publishes a bare origin ("de263320.ycnapi.com"), while
      *  every endpoint lives under /api. Keeping the suffix here (not in
      *  join(), which also resolves page-relative m3u8/iframe URLs) is
      *  what v22 missed: it requested /events and got the origin's 404. */
